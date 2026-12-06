@@ -48,6 +48,30 @@ def fonte_padrao():
     return next(iter(fontes.values()))
 
 
+@lru_cache(maxsize=700)
+def amostra(nome, arquivo, altura, cor):
+    """O nome da fonte escrito com ela mesma (RGBA). None se ela não tem letras (fontes de símbolos)."""
+    if any(s in nome.lower() for s in ('wingdings', 'webdings', 'symbol', 'marlett', 'mdl2', 'icons', 'mt extra', 'emoji')):
+        return None
+    try:
+        fonte = ImageFont.truetype(arquivo, altura)
+        vazio = fonte.getmask('\U0010fffd')
+        falta = (vazio.size, bytes(vazio))
+        for letra in 'Aae':
+            m = fonte.getmask(letra)
+            if not m.getbbox() or (m.size, bytes(m)) == falta:
+                return None
+        x0, y0, x1, y1 = fonte.getbbox(nome)
+        img = Image.new('RGBA', (max(1, x1 - x0), max(1, y1 - y0)), ImageColor.getrgb(cor) + (0,))
+        ImageDraw.Draw(img).text((-x0, -y0), nome, font=fonte, fill=cor)
+    except (OSError, ValueError):
+        return None
+    if img.height > altura * 1.35:  # letras muito altas: reduz para caber na linha
+        teto = round(altura * 1.35)
+        img = img.resize((max(1, round(img.width * teto / img.height)), teto), Image.LANCZOS)
+    return img
+
+
 def novo_design():
     return {'fundo': {'cor': '#dff2dc', 'cor2': None, 'imagem': None, 'zoom': 1.0, 'x': 0.5, 'y': 0.5},
             'itens': [novo_texto('Nome da\nCriança', 0.62, 0.5)]}
@@ -189,14 +213,102 @@ def ler_design(caminho):
 
 # ---------------------------------------------------------------- interface
 
-def montar_aba(aba, proporcao, cores, ao_gerar):
+def lista_de_fontes(pai, fontes, ao_escolher):
+    """Lista em que cada fonte aparece escrita com ela mesma. Só desenha as linhas visíveis."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    from PIL import ImageTk
+
+    import tema
+    px = tema.px
+    linha = px(32)
+    est = {'nomes': [], 'sel': None, 'fotos': [], 'agendado': False}
+    tela = tk.Canvas(pai, background=tema.CAMPO, width=1, height=px(64), highlightthickness=px(1), takefocus=1,
+                     highlightbackground=tema.BORDA, highlightcolor=tema.DESTAQUE_CLARO, yscrollincrement=linha)
+    rolagem = ttk.Scrollbar(pai, command=tela.yview)
+
+    def desenhar():
+        est['agendado'] = False
+        tela.delete('all')
+        est['fotos'] = []
+        topo = tela.canvasy(0)
+        primeiro = max(0, int(topo // linha))
+        for n in range(primeiro, min(len(est['nomes']), int((topo + tela.winfo_height()) // linha) + 1)):
+            nome, y = est['nomes'][n], n * linha
+            if n == est['sel']:
+                tela.create_rectangle(0, y, tela.winfo_width(), y + linha, fill=tema.DESTAQUE, width=0)
+            img = amostra(nome, fontes[nome], px(17), tema.TEXTO)
+            if img is None:
+                tela.create_text(px(10), y + linha // 2, anchor='w', text=f'{nome}  (símbolos)', fill=tema.SUAVE, font=tema.FONTE)
+            else:
+                est['fotos'].append(ImageTk.PhotoImage(img))
+                tela.create_image(px(10), y + linha // 2, anchor='w', image=est['fotos'][-1])
+
+    def agendar(*_):
+        if not est['agendado']:
+            est['agendado'] = True
+            tela.after_idle(desenhar)
+
+    def rolou_vista(a, b):
+        rolagem.set(a, b)
+        agendar()
+
+    def ver():
+        n, altura = est['sel'], tela.winfo_height()
+        total = len(est['nomes']) * linha
+        if n is None or altura < linha or total <= altura:
+            return
+        topo = tela.canvasy(0)
+        if not (topo <= n * linha and (n + 1) * linha <= topo + altura):
+            tela.yview_moveto(max(0, n * linha - (altura - linha) / 2) / total)
+
+    def mostrar(nomes):
+        est.update(nomes=list(nomes), sel=None)
+        tela.configure(scrollregion=(0, 0, 1, len(est['nomes']) * linha))
+        tela.yview_moveto(0)
+        agendar()
+
+    def marcar(nome):
+        est['sel'] = est['nomes'].index(nome) if nome in est['nomes'] else None
+        ver()
+        agendar()
+
+    def escolher(n):
+        if 0 <= n < len(est['nomes']):
+            est['sel'] = n
+            ver()
+            agendar()
+            ao_escolher(est['nomes'][n])
+
+    def clicou(ev):
+        tela.focus_set()
+        escolher(int(tela.canvasy(ev.y) // linha))
+
+    def roda(ev):
+        if len(est['nomes']) * linha > tela.winfo_height():
+            tela.yview_scroll(-3 if ev.delta > 0 else 3, 'units')
+
+    tela.configure(yscrollcommand=rolou_vista)
+    tela.bind('<Configure>', lambda _e: (ver(), agendar()))
+    tela.bind('<Button-1>', clicou)
+    tela.bind('<MouseWheel>', roda)
+    tela.bind('<Up>', lambda _e: escolher((est['sel'] or 0) - 1))
+    tela.bind('<Down>', lambda _e: escolher(0 if est['sel'] is None else est['sel'] + 1))
+    rolagem.pack(side='right', fill='y')
+    tela.pack(side='left', fill='both', expand=True)
+    return mostrar, marcar
+
+
+def montar_aba(aba, proporcao, ao_gerar):
     """Desenha o editor dentro de `aba`. `ao_gerar(caminho_png)` recebe a arte pronta."""
     import tkinter as tk
     from tkinter import colorchooser, filedialog, messagebox, ttk
 
     from PIL import ImageTk
 
-    fundo_cor, painel_cor, texto_cor, destaque = cores
+    import tema
+    px = tema.px
     try:
         inicial = ler_design(RASCUNHO)
     except Exception:  # noqa: BLE001 - sem rascunho ainda
@@ -209,90 +321,78 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
     def item():
         return None if est['sel'] is None else est['d']['itens'][est['sel']]
 
-    tela = tk.Canvas(aba, height=300, background='#0d1015', highlightthickness=0)
-    tela.pack(fill='x', padx=14, pady=(12, 6))
+    quadro_previa, tela = tema.palco(aba, 'Sua etiqueta', 'A linha tracejada é a margem de segurança do corte')
+    tela.configure(height=px(215))
+    quadro_previa.pack(fill='x')
     v_msg = tk.StringVar(value='Clique em um item para selecionar. Arraste para mover; role o mouse para mudar o tamanho.')
-    ttk.Label(aba, textvariable=v_msg, style='Suave.TLabel').pack(anchor='w', padx=14)
+    ttk.Label(quadro_previa, textvariable=v_msg, style='Suave.TLabel').pack(anchor='w', padx=px(4), pady=(px(8), 0))
 
-    rodape = ttk.Frame(aba, padding=(14, 6, 14, 12))
-    rodape.pack(side='bottom', fill='x')
-    corpo = ttk.Frame(aba, padding=(14, 6, 14, 0))
-    corpo.pack(fill='both', expand=True)
-    col1, col2, col3 = (ttk.Frame(corpo) for _ in range(3))
+    rodape = ttk.Frame(aba, style='Janela.TFrame')
+    rodape.pack(side='bottom', fill='x', pady=(px(14), 0))
+    corpo = ttk.Frame(aba, style='Janela.TFrame')
+    corpo.pack(fill='both', expand=True, pady=(px(14), 0))
+    col1, col2, col3 = (tema.cartao(corpo, 14, width=px(largura)) for largura in (290, 300, 380))
     col1.pack(side='left', fill='y')
-    col2.pack(side='left', fill='both', expand=True, padx=14)
-    col3.pack(side='left', fill='y')
+    col1.pack_propagate(False)
+    col3.pack(side='right', fill='y')
+    col3.pack_propagate(False)
+    col2.pack(side='left', fill='both', expand=True, padx=px(14))
+    col2.pack_propagate(False)
 
     def lista_escura(pai, **kw):
-        return tk.Listbox(pai, background=painel_cor, foreground=texto_cor, selectbackground=destaque,
-                          selectforeground='#ffffff', highlightthickness=0, borderwidth=0, activestyle='none',
-                          exportselection=False, **kw)
+        return tk.Listbox(pai, activestyle='none', exportselection=False, font=tema.FONTE, **tema.plano(**kw))
 
-    def titulo(pai, t):
-        ttk.Label(pai, text=t, font=('Segoe UI', 10, 'bold')).pack(anchor='w', pady=(4, 2))
+    def dupla(pai, opcoes, topo=6):
+        b = ttk.Frame(pai)
+        b.pack(fill='x', pady=(px(topo), 0))
+        for i, (rotulo, comando) in enumerate(opcoes):
+            ttk.Button(b, text=rotulo, command=comando, width=1).pack(side='left', expand=True, fill='x', padx=(px(6) if i else 0, 0))
 
     # coluna 1: itens e fundo
-    titulo(col1, 'Itens da etiqueta')
-    lista_itens = lista_escura(col1, height=5, width=30)
-    lista_itens.pack(fill='x')
-    b = ttk.Frame(col1)
-    b.pack(fill='x', pady=4)
-    ttk.Button(b, text='+ Texto', command=lambda: adicionar(novo_texto())).pack(side='left', expand=True, fill='x')
-    ttk.Button(b, text='+ Imagem', command=lambda: adicionar_imagem()).pack(side='left', expand=True, fill='x', padx=(4, 0))
-    b = ttk.Frame(col1)
-    b.pack(fill='x')
-    ttk.Button(b, text='Para frente', command=lambda: reordenar(1)).pack(side='left', expand=True, fill='x')
-    ttk.Button(b, text='Para trás', command=lambda: reordenar(-1)).pack(side='left', expand=True, fill='x', padx=4)
-    ttk.Button(b, text='Excluir', command=lambda: excluir()).pack(side='left', expand=True, fill='x')
-    titulo(col1, 'Fundo')
-    for linha in ((('Cor...', lambda: cor_fundo('cor')), ('Degradê...', lambda: cor_fundo('cor2'))),
-                  (('Imagem...', lambda: imagem_fundo()), ('Limpar', lambda: limpar_fundo()))):
-        b = ttk.Frame(col1)
-        b.pack(fill='x', pady=(0, 4))
-        for i, (rotulo, comando) in enumerate(linha):
-            ttk.Button(b, text=rotulo, command=comando).pack(side='left', expand=True, fill='x', padx=(4 * i, 0))
+    tema.secao(col1, 'Itens da etiqueta', topo=0)
+    lista_itens = lista_escura(col1, height=2)
+    lista_itens.pack(fill='both', expand=True)
+    dupla(col1, (('+ Texto', lambda: adicionar(novo_texto())), ('+ Imagem', lambda: adicionar_imagem())), 8)
+    dupla(col1, (('↑ Frente', lambda: reordenar(1)), ('↓ Trás', lambda: reordenar(-1)), ('Excluir', lambda: excluir())))
+    tema.secao(col1, 'Fundo', topo=14)
+    dupla(col1, (('Cor...', lambda: cor_fundo('cor')), ('Degradê...', lambda: cor_fundo('cor2'))), 0)
+    dupla(col1, (('Imagem...', lambda: imagem_fundo()), ('Limpar', lambda: limpar_fundo())))
 
     # coluna 2: texto e fonte
-    titulo(col2, 'Escrita')
-    caixa_texto = tk.Text(col2, height=3, width=20, background=painel_cor, foreground=texto_cor, insertbackground=texto_cor,
-                          relief='flat', font=('Segoe UI', 11), padx=6, pady=4, undo=True)
+    tema.secao(col2, 'Escrita', topo=0)
+    caixa_texto = tk.Text(col2, height=2, width=1, insertbackground=tema.TEXTO, font=('Segoe UI', 11),
+                          padx=px(8), pady=px(6), undo=True, **tema.plano())
     caixa_texto.pack(fill='x')
-    titulo(col2, 'Fonte (digite para procurar)')
+    tema.secao(col2, 'Fonte', topo=12)
+    ttk.Label(col2, text='Digite para procurar', style='Suave.TLabel').pack(anchor='w', pady=(0, px(4)))
     v_busca = tk.StringVar()
-    ttk.Entry(col2, textvariable=v_busca).pack(fill='x', pady=(0, 4))
+    ttk.Entry(col2, textvariable=v_busca).pack(fill='x', pady=(0, px(6)))
     q = ttk.Frame(col2)
     q.pack(fill='both', expand=True)
-    lista_fontes = lista_escura(q, height=6)
-    rolagem = ttk.Scrollbar(q, command=lista_fontes.yview)
-    lista_fontes.configure(yscrollcommand=rolagem.set)
-    rolagem.pack(side='right', fill='y')
-    lista_fontes.pack(side='left', fill='both', expand=True)
+    mostrar_fontes, marcar_nome = lista_de_fontes(q, fontes, lambda nome: mudar('fonte', fontes[nome]))
 
     # coluna 3: aparência
-    titulo(col3, 'Aparência')
-    b = ttk.Frame(col3)
-    b.pack(fill='x', pady=(0, 6))
-    ttk.Button(b, text='Cor da letra...', command=lambda: cor_item('cor')).pack(side='left', expand=True, fill='x')
-    ttk.Button(b, text='Cor do contorno...', command=lambda: cor_item('cor_contorno')).pack(side='left', expand=True, fill='x', padx=(4, 0))
+    tema.secao(col3, 'Aparência', topo=0)
+    dupla(col3, (('Cor da letra...', lambda: cor_item('cor')), ('Cor do contorno...', lambda: cor_item('cor_contorno'))), 0)
     ajustes = ttk.Frame(col3)
-    ajustes.pack(fill='x')
+    ajustes.pack(fill='x', pady=(px(10), 0))
     escalas = {}
     for chave, rotulo, de, ate in (('tamanho', 'Tamanho', 0.08, 1.5), ('contorno', 'Contorno da letra', 0, 0.25),
                                    ('borda', 'Borda da imagem', 0, 0.08), ('entrelinha', 'Espaço entre linhas', 0.6, 1.6),
                                    ('giro', 'Girar', -180, 180)):
         linha = ttk.Frame(ajustes)
-        linha.pack(fill='x', pady=1)
-        ttk.Label(linha, text=rotulo, width=18).pack(side='left')
-        escala = ttk.Scale(linha, from_=de, to=ate, orient='horizontal', length=170)
-        escala.pack(side='left')
+        linha.pack(fill='x', pady=px(4))
+        ttk.Label(linha, text=rotulo, width=19, style='Suave.TLabel').pack(side='left')
+        escala = ttk.Scale(linha, from_=de, to=ate, orient='horizontal', length=px(100))
+        escala.pack(side='left', fill='x', expand=True)
         escalas[chave] = escala
     v_espelhar = tk.BooleanVar()
-    ttk.Checkbutton(col3, text='Espelhar imagem', variable=v_espelhar, command=lambda: mudar('espelhar', v_espelhar.get())).pack(anchor='w', pady=(4, 0))
+    ttk.Checkbutton(col3, text='Espelhar imagem', variable=v_espelhar, command=lambda: mudar('espelhar', v_espelhar.get())).pack(anchor='w', pady=(px(8), 0))
 
-    ttk.Button(rodape, text='Novo', command=lambda: novo()).pack(side='left')
-    ttk.Button(rodape, text='Abrir modelo...', command=lambda: abrir_modelo()).pack(side='left', padx=4)
-    ttk.Button(rodape, text='Salvar modelo...', command=lambda: salvar_modelo()).pack(side='left')
-    ttk.Button(rodape, text='GERAR ETIQUETA', style='Principal.TButton', command=lambda: gerar()).pack(side='right', ipadx=24, ipady=4)
+    for n, (rotulo, comando) in enumerate((('Novo', lambda: novo()), ('Abrir modelo...', lambda: abrir_modelo()),
+                                           ('Salvar modelo...', lambda: salvar_modelo()))):
+        ttk.Button(rodape, text=rotulo, style='Rodape.TButton', command=comando).pack(side='left', padx=(px(8) if n else 0, 0))
+    ttk.Button(rodape, text='Gerar etiqueta', style='Gerar.TButton', command=lambda: gerar()).pack(side='right')
 
     def agendar(atraso=15):
         if not est['agendado']:
@@ -303,7 +403,7 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
         cw, ch = tela.winfo_width(), tela.winfo_height()
         if cw < 50 or ch < 50:
             return
-        largura = int(min(cw - 8, (ch - 8) * proporcao))
+        largura = int(min(cw - px(24), (ch - px(24)) * proporcao))
         try:
             img, caixas, avisos = renderizar(est['d'], largura, proporcao)
         except Exception as e:  # noqa: BLE001
@@ -317,7 +417,7 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
         tela.create_rectangle(ox + margem, oy + margem, ox + img.width - margem, oy + img.height - margem, outline='#808080', dash=(2, 4))
         if est['sel'] is not None and caixas[est['sel']]:
             x0, y0, x1, y1 = caixas[est['sel']]
-            tela.create_rectangle(ox + x0, oy + y0, ox + x1, oy + y1, outline=destaque, width=2, dash=(6, 3))
+            tela.create_rectangle(ox + x0, oy + y0, ox + x1, oy + y1, outline=tema.CIANO, width=px(2), dash=(6, 3))
         if avisos:
             v_msg.set('\n'.join(avisos))
         try:
@@ -340,22 +440,12 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
 
     def filtrar_fontes(*_):
         termo = v_busca.get().lower()
-        lista_fontes.delete(0, 'end')
-        for nome in fontes:
-            if termo in nome.lower():
-                lista_fontes.insert('end', nome)
+        mostrar_fontes(nome for nome in fontes if termo in nome.lower())
         marcar_fonte()
 
     def marcar_fonte():
-        lista_fontes.selection_clear(0, 'end')
         i = item()
-        if i and i['tipo'] == 'texto':
-            nome = nomes_fontes.get(i['fonte'])
-            visiveis = lista_fontes.get(0, 'end')
-            if nome in visiveis:
-                n = visiveis.index(nome)
-                lista_fontes.selection_set(n)
-                lista_fontes.see(n)
+        marcar_nome(nomes_fontes.get(i['fonte']) if i and i['tipo'] == 'texto' else None)
 
     def selecionar(n):
         est['sel'] = n
@@ -380,7 +470,7 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
             escala.state(['!disabled'] if ativo else ['disabled'])
             escala.master.pack_forget()  # só aparecem os ajustes que valem para o que está selecionado
             if ativo:
-                escala.master.pack(fill='x', pady=1)
+                escala.master.pack(fill='x', pady=px(4))
         v_espelhar.set(bool(i and i.get('espelhar')))
         atualizar_lista()
         marcar_fonte()
@@ -407,11 +497,6 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
         i['texto'] = caixa_texto.get('1.0', 'end-1c')
         atualizar_lista()
         agendar(150)
-
-    def escolheu_fonte(_=None):
-        sel = lista_fontes.curselection()
-        if sel:
-            mudar('fonte', fontes[lista_fontes.get(sel[0])])
 
     def adicionar(novo_item):
         est['d']['itens'].append(novo_item)
@@ -571,7 +656,6 @@ def montar_aba(aba, proporcao, cores, ao_gerar):
     for chave, escala in escalas.items():
         escala.configure(command=lambda v, c=chave: mudar(c, round(float(v)) if c == 'giro' else round(float(v), 4)))
     caixa_texto.bind('<<Modified>>', texto_digitado)
-    lista_fontes.bind('<<ListboxSelect>>', escolheu_fonte)
     lista_itens.bind('<<ListboxSelect>>', lambda _e: lista_itens.curselection() and selecionar(lista_itens.curselection()[0]))
     v_busca.trace_add('write', filtrar_fontes)
     tela.bind('<Configure>', lambda _e: agendar())
@@ -608,7 +692,12 @@ def _autoteste():
         assert renderizar(d, 800, 3.386)[2]
         assert caminho_livre(Path(pasta), 'bola').name == 'bola (2).png'
     assert nome_da_arte({'itens': [novo_texto('Ana:\nPré/I')]}) == 'Ana PréI'
-    print('autoteste OK |', len(listar_fontes()), 'fontes')
+    todas = listar_fontes()
+    sem = [n for n, a in todas.items() if amostra(n, a, 25, '#ffffff') is None]
+    assert amostra('Arial', todas['Arial'], 25, '#ffffff').width > 40
+    assert 'Wingdings' not in todas or 'Wingdings' in sem
+    assert len(sem) < len(todas) // 4, sem
+    print('autoteste OK |', len(todas), 'fontes |', len(sem), 'sem amostra:', ', '.join(sem))
 
 
 if __name__ == '__main__':

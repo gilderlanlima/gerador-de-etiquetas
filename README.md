@@ -10,15 +10,21 @@ Escolha a arte, digite o número do pedido e salve o PDF. O número sai impresso
 
 ## Designer
 
-Monte a arte com texto, fontes, fundos e imagens. O botão **GERAR ETIQUETA** leva a arte para a primeira aba.
+Monte a arte com texto, fontes, fundos e imagens. O botão **Gerar etiqueta** leva a arte para a primeira aba.
 
 ![Aba Designer](docs/2-designer.png)
 
 ## Modelos
 
-Adesivos redondos (corte wave) ou quadrados em vários tamanhos. Salva o PDF e o arquivo de corte PLT.
+Adesivos redondos (corte wave horizontal, em vai e vem) ou quadrados em vários tamanhos. Salva o PDF e o arquivo de corte PLT.
 
 ![Aba Modelos](docs/3-modelos.png)
+
+## Bottons
+
+Para máquina de botton de 32, 44 e 58 mm (papel cortado em 44, 54 e 70 mm). Escolha o tamanho e a arte, dê o nome e salve o PDF e o PLT. Na prévia, o círculo azul é a frente do botton e o verde é a área segura para texto.
+
+![Aba Bottons](docs/4-bottons.png)
 
 ## Instalação
 

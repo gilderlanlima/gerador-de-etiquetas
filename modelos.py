@@ -27,6 +27,8 @@ PT = 72 / 25.4  # pontos por mm
 UNID = 40  # unidades do plotter por mm
 FOLHA = (210, 297)
 TAMANHOS_CM = (2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10)
+# Bottons: tamanho -> (diâmetro do corte do papel, área segura para texto), em mm. O papel dá a volta na peça.
+BOTTONS = {32: (44, 29), 44: (54, 41), 58: (70, 54)}
 
 # Centros das marcas de registro: (x esquerda, y topo, x direita, y base) em mm.
 MARCAS_PADRAO = (8.0, 8.98, 202.0, 289.98)  # as mesmas do gabarito das etiquetas 2027
@@ -46,12 +48,12 @@ def area_livre(marcas, sangria):
 def _arranjos(d, folga, largura, altura, redondo):
     """Arranjos possíveis como lista de fileiras de centros (canto da área = 0,0).
 
-    Redondos usam corte wave: dentro da fileira os círculos se encostam; a folga fica entre as fileiras.
+    Redondos usam corte wave em fileiras horizontais: na fileira os círculos se encostam; a folga fica entre elas.
     """
     passo = d + folga
     ao_longo = d if redondo else passo
     cabe = lambda sobra, p: int(sobra / p + 1e-9) + 1 if sobra >= -1e-9 else 0
-    for deitado in ((False, True) if redondo else (False,)):  # fileiras em pé ou deitadas
+    for deitado in (redondo,):  # wave sempre na horizontal, mesmo quando em pé caberia mais
         a, b = (altura, largura) if deitado else (largura, altura)  # a: entre fileiras; b: ao longo
 
         def fileira(u, inicio, deitado=deitado):
@@ -94,6 +96,11 @@ def planejar(tamanho_mm, redondo, folga_fixa=None):
     return melhor[1]
 
 
+def planejar_botton(botton, folga_fixa=None):
+    corte, segura = BOTTONS[botton]
+    return {**planejar(corte, True, folga_fixa), 'botton': botton, 'segura': segura}
+
+
 # ---------------------------------------------------------------- corte (PLT)
 
 def _onda(centros, d):
@@ -101,7 +108,7 @@ def _onda(centros, d):
     r = d / 2
     (x0, y0), (xn, yn) = centros[0], centros[-1]
     comp = math.hypot(xn - x0, yn - y0)
-    ux, uy = ((xn - x0) / comp, (yn - y0) / comp) if comp else (0.0, 1.0)
+    ux, uy = ((xn - x0) / comp, (yn - y0) / comp) if comp else (1.0, 0.0)
     pontos = []
 
     def arco(centro, de, ate):
@@ -142,8 +149,10 @@ def caminhos(plano):
     d = plano['tamanho']
     saida = []
     for n, fileira in enumerate(plano['fileiras']):
-        pontos = fileira[::-1] if n % 2 else fileira  # vai e volta, para a máquina andar menos
-        saida += [_onda(pontos, d)] if plano['redondo'] else [_quadrado(x, y, d) for x, y in pontos]
+        if plano['redondo']:  # cobrinha: vai para a direita, volta para a esquerda e desce para a próxima
+            saida.append(_onda(fileira, d))
+        else:
+            saida += [_quadrado(x, y, d) for x, y in (fileira[::-1] if n % 2 else fileira)]
     return saida
 
 
@@ -195,7 +204,14 @@ def preparar_adesivo(img, plano, zoom=1.0, dpi=DPI_ARTE):
     lado = round((plano['tamanho'] + 2 * plano['sangria']) / 25.4 * dpi)
     escala = lado / min(img.size) * zoom
     w, h = max(1, round(img.width * escala)), max(1, round(img.height * escala))
-    quadro = Image.new('RGB', (lado, lado), (255, 255, 255))
+    fundo = (255, 255, 255)
+    if plano.get('botton'):  # arte reduzida: a volta do botton continua na cor da borda dela, sem anel branco
+        rgb = img.convert('RGB')
+        w0, h0 = rgb.size
+        borda = [rgb.getpixel((x, y)) for x in range(0, w0, max(1, w0 // 50)) for y in (0, h0 - 1)]
+        borda += [rgb.getpixel((x, y)) for y in range(0, h0, max(1, h0 // 50)) for x in (0, w0 - 1)]
+        fundo = tuple(sorted(canal)[len(borda) // 2] for canal in zip(*borda))
+    quadro = Image.new('RGB', (lado, lado), fundo)
     quadro.paste(img.resize((w, h), Image.LANCZOS), ((lado - w) // 2, (lado - h) // 2))
     if plano['redondo']:
         mascara = Image.new('L', (lado * 4, lado * 4), 0)
@@ -204,7 +220,7 @@ def preparar_adesivo(img, plano, zoom=1.0, dpi=DPI_ARTE):
     return quadro
 
 
-def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False):
+def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False, guias=False):
     """Folha A4. Sem `adesivo` e com `mostrar_corte` vira o gabarito em branco."""
     doc = fitz.open()
     pg = doc.new_page(width=FOLHA[0] * PT, height=FOLHA[1] * PT)
@@ -225,10 +241,20 @@ def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False):
             sh.draw_polyline([fitz.Point(x * PT, y * PT) for x, y in caminho])
             sh.finish(color=(1, 0, 0.6) if adesivo is not None else (0, 0, 0), width=0.4, closePath=False)
         sh.commit()
+    if guias and plano.get('botton'):  # só na prévia e no gabarito em branco: frente visível e área segura
+        for diametro, cor, traco in ((plano['botton'], (0, 0.35, 1), None), (plano['segura'], (0, 0.65, 0.3), '[2 2] 0')):
+            for tinta, largura, pontilhado in (((1, 1, 1), 1.8, None), (cor, 0.8, traco)):  # filete branco: aparece em qualquer arte
+                sh = pg.new_shape()
+                for cx, cy in plano['centros']:
+                    sh.draw_circle(fitz.Point(cx * PT, cy * PT), diametro / 2 * PT)
+                sh.finish(color=tinta, width=largura, dashes=pontilhado)
+                sh.commit()
     return doc
 
 
 def nome_modelo(plano):
+    if plano.get('botton'):
+        return f'Botton {plano["botton"]} mm (corte {plano["tamanho"]:g} mm) - {len(plano["centros"])} un'
     t = f'{plano["tamanho"] / 10:g}'.replace('.', ',')
     return f'{"Redondo" if plano["redondo"] else "Quadrado"} {t}x{t} cm - {len(plano["centros"])} un'
 
@@ -236,7 +262,7 @@ def nome_modelo(plano):
 def salvar_par(plano, marcas_gabarito, destino_pdf, adesivo=None):
     """Grava o PDF e, com o mesmo nome, o PLT de corte."""
     destino_pdf = Path(destino_pdf)
-    montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=adesivo is None).save(str(destino_pdf), garbage=4, deflate=True)
+    montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=adesivo is None, guias=adesivo is None).save(str(destino_pdf), garbage=4, deflate=True)
     destino_pdf.with_suffix('.plt').write_bytes(gerar_plt(plano).encode('ascii'))
 
 
@@ -246,6 +272,9 @@ def gerar_biblioteca(marcas_gabarito, gabarito_pdf):
         for cm in TAMANHOS_CM:
             plano = planejar(cm * 10, redondo)
             salvar_par(plano, marcas_gabarito, PASTA_CORTE / f'{nome_modelo(plano)}.pdf')
+    for botton in BOTTONS:
+        plano = planejar_botton(botton)
+        salvar_par(plano, marcas_gabarito, PASTA_CORTE / f'{nome_modelo(plano)}.pdf')
     shutil.copyfile(PLT_ETIQUETAS, PASTA_CORTE / 'ETIQUETAS 2027.plt')
     shutil.copyfile(gabarito_pdf, PASTA_CORTE / 'ETIQUETAS 2027.pdf')
 
@@ -308,64 +337,73 @@ def campo_numero(linha, escala, ao_mudar, prefixo=''):
     return confirmar
 
 
-def montar_aba(aba, marcas_gabarito, cores, carregar_arte, aplicar_saturacao, cfg, gravar_config, pasta_padrao):
+def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, gravar_config, pasta_padrao, bottons=False):
+    """Aba de adesivos; com `bottons`, a mesma tela só com os três tamanhos da máquina de botton."""
     import os
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    fundo_cor, painel_cor, texto_cor, destaque = cores
+    import tema
+    px = tema.px
     est = {'grande': None, 'pequena': None, 'agendado': None, 'foto': None}
     v_forma = tk.StringVar(value=cfg.get('modelo_forma', 'redondo'))
     v_tam = tk.StringVar(value=cfg.get('modelo_tamanho', '3'))
     v_folga = tk.BooleanVar(value=cfg.get('modelo_folga', False))
+    v_botton = tk.IntVar(value=cfg.get('botton_tamanho', 44))
     v_arte = tk.StringVar()
+    v_nome_arte = tk.StringVar(value='Nenhuma imagem escolhida')
     v_nome = tk.StringVar()
-    v_msg = tk.StringVar(value='Escolha o formato, o tamanho e a imagem.')
+    v_msg = tk.StringVar(value='Escolha o tamanho e a imagem.' if bottons else 'Escolha o formato, o tamanho e a imagem.')
     v_info = tk.StringVar()
 
-    lateral = ttk.Frame(aba, padding=14)
+    lateral = tema.cartao(aba, 18, width=px(350))
     lateral.pack(side='left', fill='y')
-    painel = ttk.Frame(aba, padding=(0, 14, 14, 14))
-    painel.pack(side='left', fill='both', expand=True)
+    lateral.pack_propagate(False)
+    quadro_previa, tela = tema.palco(aba, 'Pré-visualização', 'Rosa: corte   Azul: frente do botton   Verde: área do texto' if bottons
+                                    else 'A linha rosa é o corte e não é impressa')
+    quadro_previa.pack(side='left', fill='both', expand=True, padx=(px(16), 0))
 
-    def titulo(t, topo=14):
-        ttk.Label(lateral, text=t, font=('Segoe UI', 10, 'bold')).pack(anchor='w', pady=(topo, 2))
-
-    titulo('1. Formato', 0)
+    tema.secao(lateral, 'Tamanho do botton' if bottons else 'Formato e tamanho', 1, topo=0)
     linha = ttk.Frame(lateral)
     linha.pack(fill='x')
-    for rotulo, valor in (('Redondo', 'redondo'), ('Quadrado', 'quadrado')):
-        ttk.Radiobutton(linha, text=rotulo, value=valor, variable=v_forma).pack(side='left', padx=(0, 16))
-    titulo('2. Tamanho (cm)')
-    ttk.Combobox(lateral, textvariable=v_tam, width=10, values=[f'{t:g}'.replace('.', ',') for t in TAMANHOS_CM]).pack(anchor='w')
-    ttk.Checkbutton(lateral, text='Deixar 1 mm entre os cortes', variable=v_folga).pack(anchor='w', pady=(6, 0))
-    ttk.Label(lateral, textvariable=v_info, wraplength=300, justify='left').pack(anchor='w', pady=(6, 0))
+    if bottons:
+        for mm in BOTTONS:
+            ttk.Radiobutton(linha, text=f'{mm} mm', value=mm, variable=v_botton).pack(side='left', padx=(0, px(18)))
+    else:
+        for rotulo, valor in (('Redondo', 'redondo'), ('Quadrado', 'quadrado')):
+            ttk.Radiobutton(linha, text=rotulo, value=valor, variable=v_forma).pack(side='left', padx=(0, px(14)))
+        ttk.Label(linha, text='cm', style='Suave.TLabel').pack(side='right')
+        ttk.Combobox(linha, textvariable=v_tam, width=5, values=[f'{t:g}'.replace('.', ',') for t in TAMANHOS_CM]).pack(side='right', padx=(0, px(6)))
+    ttk.Checkbutton(lateral, text='Deixar 1 mm entre os cortes', variable=v_folga).pack(anchor='w', pady=(px(8), 0))
+    ttk.Label(lateral, textvariable=v_info, wraplength=px(310), justify='left', style='Suave.TLabel').pack(anchor='w', pady=(px(6), 0))
 
-    titulo('3. Imagem')
-    ttk.Entry(lateral, textvariable=v_arte, width=38, state='readonly').pack(fill='x', pady=(0, 4))
-    ttk.Button(lateral, text='Escolher imagem...', command=lambda: escolher()).pack(anchor='w')
+    tema.secao(lateral, 'Imagem', 2, topo=14)
+    ttk.Entry(lateral, textvariable=v_nome_arte, state='readonly', takefocus=False).pack(fill='x')
+    ttk.Button(lateral, text='Escolher imagem...', command=lambda: escolher()).pack(fill='x', pady=(px(8), 0))
     escalas, confirmar = {}, []
     for chave, rotulo, de, ate, valor in (('zoom', 'Zoom', 50, 200, 100), ('sat', 'Saturação', 0, 30, cfg.get('saturacao', 10))):
         linha = ttk.Frame(lateral)
-        linha.pack(fill='x', pady=(8, 0))
-        ttk.Label(linha, text=rotulo, width=10).pack(side='left')
+        linha.pack(fill='x', pady=(px(8), 0))
+        ttk.Label(linha, text=rotulo, width=9, style='Suave.TLabel').pack(side='left')
         escala = ttk.Scale(linha, from_=de, to=ate, orient='horizontal')
         escala.set(valor)
         escala.pack(side='left', fill='x', expand=True)
         escalas[chave] = escala
         confirmar.append(campo_numero(linha, escala, lambda: agendar(), '+' if chave == 'sat' else ''))
 
-    titulo('4. Nome do arquivo ou nº do pedido')
-    ttk.Entry(lateral, textvariable=v_nome, width=30).pack(fill='x')
-    ttk.Button(lateral, text='SALVAR PDF + PLT', style='Principal.TButton', command=lambda: salvar()).pack(fill='x', pady=(18, 4), ipady=8)
-    ttk.Button(lateral, text='Abrir última pasta usada', command=lambda: abrir(Path(cfg.get('pasta_saida', pasta_padrao)))).pack(fill='x')
-    ttk.Button(lateral, text='Abrir modelos de corte (PLT)', command=lambda: abrir(PASTA_CORTE)).pack(fill='x', pady=(4, 0))
-    ttk.Label(lateral, textvariable=v_msg, wraplength=300, justify='left', style='Suave.TLabel').pack(anchor='w', pady=(12, 0))
+    tema.secao(lateral, 'Nome do arquivo ou nº do pedido', 3, topo=14)
+    ttk.Entry(lateral, textvariable=v_nome).pack(fill='x')
 
-    tela = tk.Canvas(painel, background='#0d1015', highlightthickness=0)
-    tela.pack(fill='both', expand=True)
+    atalhos = ttk.Frame(lateral)
+    atalhos.pack(side='bottom', fill='x', pady=(px(8), 0))
+    ttk.Button(atalhos, text='Última pasta usada', style='Discreto.TButton', command=lambda: abrir(Path(cfg.get('pasta_saida', pasta_padrao)))).pack(side='left', fill='x', expand=True)
+    ttk.Button(atalhos, text='Modelos de corte', style='Discreto.TButton', command=lambda: abrir(PASTA_CORTE)).pack(side='left', fill='x', expand=True, padx=(px(8), 0))
+    ttk.Button(lateral, text='Salvar PDF + PLT', style='Principal.TButton', command=lambda: salvar()).pack(side='bottom', fill='x')
+    ttk.Label(lateral, textvariable=v_msg, wraplength=px(310), justify='left', style='Suave.TLabel').pack(side='bottom', anchor='w', pady=(0, px(10)))
 
     def plano_atual():
+        if bottons:
+            return planejar_botton(v_botton.get(), 1.0 if v_folga.get() else None)
         try:
             cm = float(v_tam.get().lower().split('x')[0].replace('cm', '').replace(',', '.').strip())
         except ValueError:
@@ -390,21 +428,25 @@ def montar_aba(aba, marcas_gabarito, cores, carregar_arte, aplicar_saturacao, cf
         folga = f'{plano["folga"]:g}'.replace('.', ',')
         perto = '' if plano['marcas'] == MARCAS_PADRAO else ' Marcas mais perto da borda para caber mais.'
         entre = 'em corte wave, ' + folga + ' mm entre as fileiras' if plano['redondo'] else folga + ' mm entre os cortes'
-        v_info.set(f'{len(plano["centros"])} adesivos por folha, {entre}.{perto}')
+        if bottons:
+            v_info.set(f'{len(plano["centros"])} bottons por folha. Corte de {plano["tamanho"]} mm; aparecem {plano["botton"]} mm '
+                       f'na frente. Deixe o texto dentro de {plano["segura"]} mm.')
+        else:
+            v_info.set(f'{len(plano["centros"])} adesivos por folha, {entre}.{perto}')
         try:
             adesivo = None
             if est['pequena'] is not None:
                 adesivo = preparar_adesivo(aplicar_saturacao(est['pequena'], int(escalas['sat'].get())), plano,
                                            escalas['zoom'].get() / 100, dpi=120)
-            doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True)
-            cw, ch = max(tela.winfo_width(), 200), max(tela.winfo_height(), 200)
-            fator = min((cw - 10) / doc[0].rect.width, (ch - 10) / doc[0].rect.height)
+            doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True, guias=True)
+            folha = doc[0].rect
+            fator = max(min((tela.winfo_width() - px(36)) / folha.width, (tela.winfo_height() - px(36)) / folha.height), 0.2)
             est['foto'] = tk.PhotoImage(data=doc[0].get_pixmap(matrix=fitz.Matrix(fator, fator), alpha=False).tobytes('png'))
-            tela.create_image(cw // 2, ch // 2, image=est['foto'])
+            tema.mostrar_folha(tela, est['foto'])
             if est['grande'] is not None:
                 dpi = min(est['grande'].size) / (plano['tamanho'] / 25.4) / (escalas['zoom'].get() / 100)
                 v_msg.set(f'Atenção: imagem com pouca resolução (~{dpi:.0f} dpi).' if dpi < 200
-                          else 'A linha rosa mostra o corte; ela não é impressa.')
+                          else 'Tudo pronto para salvar.')
         except Exception as e:  # noqa: BLE001
             v_msg.set(f'Não foi possível montar a pré-visualização: {e}')
 
@@ -422,6 +464,7 @@ def montar_aba(aba, marcas_gabarito, cores, carregar_arte, aplicar_saturacao, cf
             messagebox.showerror('Imagem', f'Não consegui abrir essa imagem:\n{e}')
             return
         v_arte.set(caminho)
+        v_nome_arte.set(Path(caminho).name)
         v_nome.set(Path(caminho).stem)
         cfg['pasta_imagens'] = str(Path(caminho).parent)
         gravar_config(cfg)
@@ -454,14 +497,17 @@ def montar_aba(aba, marcas_gabarito, cores, carregar_arte, aplicar_saturacao, cf
             aba.update_idletasks()
             adesivo = preparar_adesivo(aplicar_saturacao(est['grande'], int(escalas['sat'].get())), plano, escalas['zoom'].get() / 100)
             salvar_par(plano, marcas_gabarito, destino, adesivo)
-            cfg.update(modelo_forma=v_forma.get(), modelo_tamanho=v_tam.get(), modelo_folga=v_folga.get())
+            if bottons:
+                cfg['botton_tamanho'] = v_botton.get()
+            else:
+                cfg.update(modelo_forma=v_forma.get(), modelo_tamanho=v_tam.get(), modelo_folga=v_folga.get())
             gravar_config(cfg)
             v_msg.set(f'Salvos em {pasta}:\n{destino.name}\n{destino.with_suffix(".plt").name}')
             messagebox.showinfo('Pronto', f'PDF e PLT salvos em:\n{pasta}')
         except Exception as e:  # noqa: BLE001
             messagebox.showerror('Erro ao salvar', str(e))
 
-    for variavel in (v_forma, v_tam, v_folga):
+    for variavel in (v_forma, v_tam, v_folga, v_botton):
         variavel.trace_add('write', agendar)
     tela.bind('<Configure>', agendar)
 
@@ -510,6 +556,20 @@ def _autoteste():
             if redondo:  # nenhum salto da faca com a lâmina abaixada
                 assert all(math.dist(c[i], c[i + 1]) < 0.45 * UNID for c in cortes for i in range(len(c) - 1))
             print(f'{nome_modelo(p):32} folga {p["folga"]:g} mm | marcas {"padrão" if p["marcas"] == MARCAS_PADRAO else "borda"}')
+    for botton in BOTTONS:
+        p = planejar_botton(botton)
+        ax0, ay0, ax1, ay1 = area_livre(p['marcas'], 0)
+        r = p['tamanho'] / 2
+        assert all(ax0 - 1e-6 <= x - r and x + r <= ax1 + 1e-6 and ay0 - 1e-6 <= y - r and y + r <= ay1 + 1e-6 for x, y in p['centros'])
+        assert all(math.dist(a, b) >= p['tamanho'] - 1e-6 for i, a in enumerate(p['centros']) for b in p['centros'][i + 1:])
+        assert len(ler_contornos(gerar_plt(p))) == len(p['fileiras'])
+        azul = preparar_adesivo(Image.new('RGB', (300, 300), (10, 20, 200)), p, zoom=0.5, dpi=100)
+        assert azul.getpixel((azul.width // 2, 3))[:3] == (10, 20, 200)  # sem anel branco na volta
+        print(f'{nome_modelo(p):38} folga {p["folga"]:g} mm')
+    for p in [planejar(cm * 10, True) for cm in TAMANHOS_CM] + [planejar_botton(b) for b in BOTTONS]:
+        for f, c in zip(p['fileiras'], caminhos(p)):  # fileira deitada, começando pela esquerda, de cima para baixo
+            assert len({round(y, 6) for _, y in f}) == 1 and f[0] == min(f) and abs(c[0][0] - f[0][0]) < 1e-6
+        assert [f[0][1] for f in p['fileiras']] == sorted(f[0][1] for f in p['fileiras'])
     assert len(planejar(30, True)['centros']) == 60 and len(planejar(40, True)['centros']) == 35
     print(f'autoteste OK | etiquetas 2027: maior diferença entre corte e gabarito {pior:.2f} mm')
 

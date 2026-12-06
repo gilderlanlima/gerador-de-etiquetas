@@ -19,16 +19,16 @@ from PIL import Image, ImageEnhance
 
 import designer
 import modelos
+import tema
 
 BASE = Path(__file__).resolve().parent
 GABARITO = BASE / 'gabarito' / 'GABARITO A4 sem arte.pdf'
 CONFIG = BASE / 'config.json'
 ICONE = BASE / 'assets' / 'icone.ico'
-LOGO = BASE / 'assets' / 'logo.png'
+SIMBOLO = BASE / 'assets' / 'icone.png'  # só o símbolo, sem o nome
 
 SATURACAO_PADRAO = 10  # % de saturação extra (leve), pensado para vinil fosco
 DPI_ARTE_PDF = 600
-DPI_PREVIA = 110
 TOLERANCIA_PROPORCAO = 0.02
 FONTE_PEDIDO = 'hebo'  # Helvetica-Bold
 TAMANHO_PEDIDO = 9
@@ -231,31 +231,21 @@ def abrir_janela():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('ideianobolso.gerador.etiquetas')
     except Exception:
         pass
+    tema.preparar_dpi()
     raiz = tk.Tk()
     raiz.title('Gerador de Etiquetas A4')
     try:
         raiz.iconbitmap(default=str(ICONE))
     except Exception:
         pass
-    raiz.geometry('1060x800')
-    raiz.minsize(980, 720)
-
-    fundo, painel_cor, texto, suave, destaque = '#14181f', '#1d232c', '#e6eaf0', '#8b95a5', '#134BF5'
-    raiz.configure(background=fundo)
     estilo = ttk.Style(raiz)
-    estilo.theme_use('clam')
-    estilo.configure('.', background=fundo, foreground=texto, fieldbackground=painel_cor, bordercolor='#2b3340',
-                     lightcolor=painel_cor, darkcolor=painel_cor, troughcolor=painel_cor, font=('Segoe UI', 10))
-    estilo.configure('TFrame', background=fundo)
-    estilo.configure('TLabel', background=fundo, foreground=texto)
-    estilo.configure('Suave.TLabel', background=fundo, foreground=suave)
-    estilo.configure('TEntry', fieldbackground=painel_cor, foreground=texto, insertcolor=texto, padding=5)
-    estilo.map('TEntry', fieldbackground=[('readonly', painel_cor)], foreground=[('readonly', texto)])
-    estilo.configure('TButton', background='#2a3240', foreground=texto, padding=6, borderwidth=0, focusthickness=0)
-    estilo.map('TButton', background=[('active', '#364054'), ('pressed', '#364054')])
-    estilo.configure('Principal.TButton', background=destaque, foreground='#ffffff', font=('Segoe UI', 11, 'bold'))
-    estilo.map('Principal.TButton', background=[('active', '#2f63ff'), ('pressed', '#0f3bd0')])
-    estilo.configure('Horizontal.TScale', background=fundo, troughcolor=painel_cor)
+    tema.aplicar(raiz, estilo)
+    px = tema.px
+    largura = min(px(1180), raiz.winfo_screenwidth() - px(40))
+    altura = min(px(840), raiz.winfo_screenheight() - px(90))
+    raiz.geometry(f'{largura}x{altura}+{(raiz.winfo_screenwidth() - largura) // 2}+{px(20)}')
+    raiz.minsize(min(px(1040), largura), min(px(760), altura))
+    tema.barra_escura(raiz)
 
     estado = {'arte_pequena': None, 'arte_grande': None, 'agendado': None, 'foto': None, 'dpi': 0}
     v_arte = tk.StringVar(value=cfg.get('ultima_arte', ''))
@@ -263,42 +253,61 @@ def abrir_janela():
     v_sat = tk.IntVar(value=cfg.get('saturacao', SATURACAO_PADRAO))
     v_msg = tk.StringVar(value='Escolha a arte e digite o número do pedido.')
 
-    estilo.configure('TNotebook', background=fundo, borderwidth=0, tabmargins=(14, 8, 14, 0))
-    estilo.configure('TNotebook.Tab', background='#2a3240', foreground=suave, padding=(18, 7), font=('Segoe UI', 10, 'bold'))
-    estilo.map('TNotebook.Tab', background=[('selected', destaque)], foreground=[('selected', '#ffffff')])
-    abas = ttk.Notebook(raiz)
-    abas.pack(fill='both', expand=True)
-    aba_etiquetas = ttk.Frame(abas)
-    abas.add(aba_etiquetas, text='Gerar Etiquetas')
-    aba_designer = ttk.Frame(abas)
-    abas.add(aba_designer, text='Designer')
-    aba_modelos = ttk.Frame(abas)
-    abas.add(aba_modelos, text='Modelos')
-
-    lateral = ttk.Frame(aba_etiquetas, padding=14)
-    lateral.pack(side='left', fill='y')
-    painel = ttk.Frame(aba_etiquetas, padding=(0, 14, 14, 14))
-    painel.pack(side='left', fill='both', expand=True)
-
+    topo = ttk.Frame(raiz, style='Topo.TFrame', padding=(px(18), px(12)))
+    topo.pack(fill='x')
     try:
         from PIL import ImageTk
-        logo = Image.open(LOGO)
-        logo.thumbnail((210, 160), Image.LANCZOS)
-        estado['logo'] = ImageTk.PhotoImage(logo)
-        ttk.Label(lateral, image=estado['logo']).pack(anchor='w', pady=(0, 14))
+        simbolo = Image.open(SIMBOLO).convert('RGBA').resize((px(46), px(46)), Image.LANCZOS)
+        estado['simbolo'] = ImageTk.PhotoImage(simbolo)
+        ttk.Label(topo, image=estado['simbolo'], style='Marca.TLabel').pack(side='left', padx=(0, px(12)))
     except Exception:
         pass
+    nome = ttk.Frame(topo, style='Topo.TFrame')
+    nome.pack(side='left')
+    ttk.Label(nome, text='Gerador de Etiquetas', style='Marca.TLabel').pack(anchor='w')
+    ttk.Label(nome, text='Etiquetas e adesivos em folha A4', style='Lema.TLabel').pack(anchor='w')
+    navegacao = ttk.Frame(topo, style='Topo.TFrame')
+    navegacao.pack(side='right')
+    tk.Frame(raiz, height=px(1), background=tema.BORDA).pack(fill='x')
 
-    ttk.Label(lateral, text='1. Arte', font=('Segoe UI', 10, 'bold')).pack(anchor='w')
-    ttk.Entry(lateral, textvariable=v_arte, width=38, state='readonly').pack(fill='x', pady=(2, 4))
-    ttk.Button(lateral, text='Escolher arte...', command=lambda: escolher_arte()).pack(anchor='w')
+    abas = ttk.Notebook(raiz, style='Limpo.TNotebook')
+    abas.pack(fill='both', expand=True)
+    telas, botoes = [], []
+    for titulo_aba in ('Gerar Etiquetas', 'Designer', 'Modelos', 'Bottons'):
+        quadro = ttk.Frame(abas, style='Janela.TFrame', padding=px(16))
+        abas.add(quadro, text=titulo_aba)
+        botao = ttk.Button(navegacao, text=titulo_aba, takefocus=True, command=lambda q=quadro: abas.select(q))
+        botao.pack(side='left', padx=(px(6), 0))
+        telas.append(quadro)
+        botoes.append(botao)
+    aba_etiquetas, aba_designer, aba_modelos, aba_bottons = telas
 
-    ttk.Label(lateral, text='2. Número do pedido', font=('Segoe UI', 10, 'bold')).pack(anchor='w', pady=(16, 0))
-    entrada_pedido = ttk.Entry(lateral, textvariable=v_pedido, width=30, font=('Segoe UI', 11))
-    entrada_pedido.pack(fill='x', pady=(2, 0))
-    ttk.Label(lateral, text='Ex.: 2612040HX1G2VH', style='Suave.TLabel').pack(anchor='w')
+    def marcar_aba(_=None):
+        atual = abas.index(abas.select())
+        for n, botao in enumerate(botoes):
+            botao.configure(style='NavAtiva.TButton' if n == atual else 'Nav.TButton')
 
-    ttk.Label(lateral, text='3. Saturação (vinil fosco)', font=('Segoe UI', 10, 'bold')).pack(anchor='w', pady=(16, 0))
+    abas.bind('<<NotebookTabChanged>>', marcar_aba)
+    marcar_aba()
+
+    lateral = tema.cartao(aba_etiquetas, 18, width=px(350))
+    lateral.pack(side='left', fill='y')
+    lateral.pack_propagate(False)
+    quadro_previa, tela = tema.palco(aba_etiquetas, 'Pré-visualização', 'Folha A4 · gabarito fixo')
+    quadro_previa.pack(side='left', fill='both', expand=True, padx=(px(16), 0))
+
+    v_nome_arte = tk.StringVar(value='Nenhuma arte escolhida')
+    tema.secao(lateral, 'Arte', 1, topo=0)
+    ttk.Entry(lateral, textvariable=v_nome_arte, state='readonly', takefocus=False).pack(fill='x')
+    ttk.Button(lateral, text='Escolher arte...', command=lambda: escolher_arte()).pack(fill='x', pady=(px(8), 0))
+
+    tema.secao(lateral, 'Número do pedido', 2)
+    entrada_pedido = ttk.Entry(lateral, textvariable=v_pedido, font=('Segoe UI Semibold', 13))
+    entrada_pedido.pack(fill='x')
+    ttk.Label(lateral, text='Sai impresso na folha com o código de barras. Ex.: 2612040HX1G2VH',
+              style='Suave.TLabel', wraplength=px(310), justify='left').pack(anchor='w', pady=(px(5), 0))
+
+    tema.secao(lateral, 'Saturação para vinil fosco', 3)
     linha = ttk.Frame(lateral)
     linha.pack(fill='x')
     escala = ttk.Scale(linha, from_=0, to=30, orient='horizontal')
@@ -306,12 +315,9 @@ def abrir_janela():
     escala.pack(side='left', fill='x', expand=True)
     confirmar_sat = modelos.campo_numero(linha, escala, lambda: agendar_previa(), '+')
 
-    ttk.Button(lateral, text='SALVAR PDF', style='Principal.TButton', command=lambda: salvar_pdf()).pack(fill='x', pady=(22, 4), ipady=8)
-    ttk.Button(lateral, text='Abrir última pasta usada', command=lambda: abrir_pasta()).pack(fill='x')
-    ttk.Label(lateral, textvariable=v_msg, wraplength=300, justify='left', style='Suave.TLabel').pack(anchor='w', pady=(14, 0))
-
-    tela = tk.Canvas(painel, background='#0d1015', highlightthickness=0)
-    tela.pack(fill='both', expand=True)
+    ttk.Button(lateral, text='Abrir última pasta usada', style='Discreto.TButton', command=lambda: abrir_pasta()).pack(side='bottom', fill='x', pady=(px(8), 0))
+    ttk.Button(lateral, text='Salvar PDF', style='Principal.TButton', command=lambda: salvar_pdf()).pack(side='bottom', fill='x')
+    ttk.Label(lateral, textvariable=v_msg, wraplength=px(310), justify='left', style='Suave.TLabel').pack(side='bottom', anchor='w', pady=(0, px(12)))
 
     def agendar_previa(*_):
         if estado['agendado']:
@@ -321,18 +327,14 @@ def abrir_janela():
     def previa():
         estado['agendado'] = None
         if not estado['arte_pequena']:
+            tema.vazio(tela, 'Escolha uma arte para começar', 'A folha pronta aparece aqui.')
             return
         try:
             doc, aviso = montar_pdf(gab, estado['arte_pequena'], v_pedido.get().strip(), int(escala.get()))
-            pix = doc[0].get_pixmap(dpi=DPI_PREVIA, alpha=False)
-            largura_tela = max(tela.winfo_width(), 200)
-            altura_tela = max(tela.winfo_height(), 200)
-            fator = min(largura_tela / pix.width, altura_tela / pix.height, 1.0)
-            if fator < 1.0:
-                pix = doc[0].get_pixmap(matrix=fitz.Matrix(DPI_PREVIA / 72 * fator, DPI_PREVIA / 72 * fator), alpha=False)
-            estado['foto'] = tk.PhotoImage(data=pix.tobytes('png'))
-            tela.delete('all')
-            tela.create_image(largura_tela // 2, altura_tela // 2, image=estado['foto'])
+            folha = doc[0].rect
+            fator = max(min((tela.winfo_width() - px(36)) / folha.width, (tela.winfo_height() - px(36)) / folha.height), 0.2)
+            estado['foto'] = tk.PhotoImage(data=doc[0].get_pixmap(matrix=fitz.Matrix(fator, fator), alpha=False).tobytes('png'))
+            tema.mostrar_folha(tela, estado['foto'])
             partes = []
             if aviso:
                 partes.append(aviso)
@@ -361,6 +363,7 @@ def abrir_janela():
             estado['arte_pequena'] = carregar_arte(caminho, dpi_pdf=150, largura_max=1400)
             estado['dpi'] = dpi_efetivo(gab, estado['arte_grande'])
             v_arte.set(caminho)
+            v_nome_arte.set(Path(caminho).name)
             cfg['ultima_arte'] = caminho
             cfg['pasta_artes'] = str(Path(caminho).parent)
             gravar_config(cfg)
@@ -408,24 +411,22 @@ def abrir_janela():
         carregar(caminho)
         entrada_pedido.focus_set()
 
-    estilo.configure('TCheckbutton', background=fundo, foreground=texto)
-    estilo.map('TCheckbutton', background=[('active', fundo)])
     try:
-        designer.montar_aba(aba_designer, gab.proporcao, (fundo, painel_cor, texto, destaque), arte_do_designer)
+        designer.montar_aba(aba_designer, gab.proporcao, arte_do_designer)
     except Exception as e:  # noqa: BLE001 - o gerador continua funcionando sem o editor
         ttk.Label(aba_designer, text=f'O Designer não abriu: {e}', padding=20).pack()
 
-    for tipo in ('TRadiobutton', 'TCombobox'):
-        estilo.configure(tipo, background=fundo, foreground=texto, fieldbackground=painel_cor, arrowcolor=texto)
-    estilo.map('TRadiobutton', background=[('active', fundo)])
-    for tipo in ('TRadiobutton', 'TCheckbutton'):  # marcado em azul, desmarcado escuro
-        estilo.map(tipo, indicatorbackground=[('selected', destaque), ('!selected', painel_cor)],
-                   indicatorforeground=[('selected', '#ffffff'), ('!selected', painel_cor)])
     try:
-        modelos.montar_aba(aba_modelos, gab.marcas, (fundo, painel_cor, texto, destaque), carregar_arte,
+        modelos.montar_aba(aba_modelos, gab.marcas, carregar_arte,
                            aplicar_saturacao, cfg, gravar_config, pasta_saida_padrao)
     except Exception as e:  # noqa: BLE001
         ttk.Label(aba_modelos, text=f'A aba Modelos não abriu: {e}', padding=20).pack()
+
+    try:
+        modelos.montar_aba(aba_bottons, gab.marcas, carregar_arte,
+                           aplicar_saturacao, cfg, gravar_config, pasta_saida_padrao, bottons=True)
+    except Exception as e:  # noqa: BLE001
+        ttk.Label(aba_bottons, text=f'A aba Bottons não abriu: {e}', padding=20).pack()
 
     v_pedido.trace_add('write', agendar_previa)
     tela.bind('<Configure>', agendar_previa)
