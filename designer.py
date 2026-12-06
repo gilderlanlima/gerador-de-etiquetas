@@ -79,7 +79,7 @@ def novo_design():
 
 def novo_texto(texto='Texto', x=0.5, y=0.5):
     return {'tipo': 'texto', 'texto': texto, 'fonte': fonte_padrao(), 'cor': '#ffffff', 'cor_contorno': '#f7b9c8',
-            'contorno': 0.08, 'tamanho': 0.34, 'entrelinha': 1.0, 'giro': 0, 'x': x, 'y': y}
+            'contorno': 0.08, 'tamanho': 0.34, 'entrelinha': 1.0, 'alinhar': 'centro', 'giro': 0, 'x': x, 'y': y}
 
 
 def nova_imagem(caminho, x=0.17, y=0.5):
@@ -113,10 +113,28 @@ def _camada(chave, altura):
         img = Image.new('RGBA', (int(max(larguras) + 2 * folga), int(passo * len(linhas) + 2 * folga)), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
         # primeiro todos os contornos, depois todas as letras: uma linha não cobre a outra
+        alinhar = item.get('alinhar', 'centro')
+        bloco = max(larguras)
         for contorno in ([True, False] if traco else [False]):
             cor = item['cor_contorno'] if contorno else item['cor']
             for i, linha in enumerate(linhas):
-                d.text((img.width / 2, folga + passo * (i + 0.5)), linha, font=fonte, anchor='mm', fill=cor,
+                y = folga + passo * (i + 0.5)
+                palavras = linha.split()
+                if alinhar == 'justificar' and i < len(linhas) - 1 and len(palavras) > 1:
+                    # a última linha do parágrafo fica à esquerda, como em qualquer editor
+                    vao = (bloco - sum(fonte.getlength(p) for p in palavras)) / (len(palavras) - 1)
+                    x = folga
+                    for p in palavras:
+                        d.text((x, y), p, font=fonte, anchor='lm', fill=cor, stroke_width=traco if contorno else 0, stroke_fill=cor)
+                        x += fonte.getlength(p) + vao
+                    continue
+                if alinhar in ('esquerda', 'justificar'):
+                    ponto, ancora = folga, 'lm'
+                elif alinhar == 'direita':
+                    ponto, ancora = folga + bloco, 'rm'
+                else:
+                    ponto, ancora = folga + bloco / 2, 'mm'
+                d.text((ponto, y), linha, font=fonte, anchor=ancora, fill=cor,
                        stroke_width=traco if contorno else 0, stroke_fill=cor)
     else:
         origem = abrir_imagem(item['caminho'])
@@ -150,7 +168,18 @@ def camada(item, altura):
     return _camada(json.dumps(fixo, sort_keys=True), altura)
 
 
+@lru_cache(maxsize=3)
+def _fundo_pronto(chave, largura, altura, _modificado):
+    return _montar_fundo(json.loads(chave), largura, altura)
+
+
 def _fundo(f, largura, altura):
+    """O fundo só é refeito quando ele mesmo muda: mexer em texto não custa nada."""
+    mod = os.path.getmtime(f['imagem']) if f.get('imagem') else 0  # imagem que sumiu levanta OSError, como antes
+    return _fundo_pronto(json.dumps(f, sort_keys=True), largura, altura, mod).copy()
+
+
+def _montar_fundo(f, largura, altura):
     img = Image.new('RGB', (largura, altura), f['cor'])
     if f.get('cor2'):  # degradê de cima para baixo
         mascara = Image.linear_gradient('L').resize((largura, altura))
@@ -374,18 +403,27 @@ def montar_aba(aba, proporcao, ao_gerar):
     # coluna 3: aparência
     tema.secao(col3, 'Aparência', topo=0)
     dupla(col3, (('Cor da letra...', lambda: cor_item('cor')), ('Cor do contorno...', lambda: cor_item('cor_contorno'))), 0)
+    dupla(col3, (('Conta-gotas: letra', lambda: conta_gotas('cor')), ('Conta-gotas: contorno', lambda: conta_gotas('cor_contorno'))))
+    tema.secao(col3, 'Alinhamento do texto', topo=10)
+    dupla(col3, (('Esquerda', lambda: mudar('alinhar', 'esquerda')), ('Centro', lambda: mudar('alinhar', 'centro')),
+                 ('Direita', lambda: mudar('alinhar', 'direita')), ('Justificar', lambda: mudar('alinhar', 'justificar'))), 0)
     ajustes = ttk.Frame(col3)
     ajustes.pack(fill='x', pady=(px(10), 0))
-    escalas = {}
+    escalas, numeros = {}, {}
     for chave, rotulo, de, ate in (('tamanho', 'Tamanho', 0.08, 1.5), ('contorno', 'Contorno da letra', 0, 0.25),
                                    ('borda', 'Borda da imagem', 0, 0.08), ('entrelinha', 'Espaço entre linhas', 0.6, 1.6),
                                    ('giro', 'Girar', -180, 180)):
         linha = ttk.Frame(ajustes)
         linha.pack(fill='x', pady=px(4))
         ttk.Label(linha, text=rotulo, width=19, style='Suave.TLabel').pack(side='left')
+        mult = 1 if chave == 'giro' else 100  # os campos mostram porcentagem (o giro, graus)
+        v_num = tk.StringVar()
+        spin = ttk.Spinbox(linha, textvariable=v_num, from_=de * mult, to=ate * mult, increment=1, width=6, justify='center')
+        spin.pack(side='right', padx=(px(8), 0))
         escala = ttk.Scale(linha, from_=de, to=ate, orient='horizontal', length=px(100))
         escala.pack(side='left', fill='x', expand=True)
         escalas[chave] = escala
+        numeros[chave] = (spin, v_num, mult)
     v_espelhar = tk.BooleanVar()
     ttk.Checkbutton(col3, text='Espelhar imagem', variable=v_espelhar, command=lambda: mudar('espelhar', v_espelhar.get())).pack(anchor='w', pady=(px(8), 0))
 
@@ -410,7 +448,7 @@ def montar_aba(aba, proporcao, ao_gerar):
             v_msg.set(f'Não foi possível desenhar: {e}')
             return
         ox, oy = (cw - img.width) // 2, (ch - img.height) // 2
-        est.update(caixas=caixas, origem=(ox, oy), tamanho=img.size, foto=ImageTk.PhotoImage(img))
+        est.update(caixas=caixas, origem=(ox, oy), tamanho=img.size, foto=ImageTk.PhotoImage(img), previa=img)
         tela.delete('all')
         tela.create_image(ox, oy, anchor='nw', image=est['foto'])
         margem = img.height * 0.05  # guia de segurança do corte (não sai na arte)
@@ -468,6 +506,8 @@ def montar_aba(aba, proporcao, ao_gerar):
                 if ativo:
                     escala.set(i[chave])
             escala.state(['!disabled'] if ativo else ['disabled'])
+            if ativo:
+                mostrar_numero(chave)
             escala.master.pack_forget()  # só aparecem os ajustes que valem para o que está selecionado
             if ativo:
                 escala.master.pack(fill='x', pady=px(4))
@@ -538,6 +578,28 @@ def montar_aba(aba, proporcao, ao_gerar):
         if cor:
             i[chave] = cor
             agendar()
+
+    def conta_gotas(chave):
+        i = item()
+        if not i or chave not in i:
+            v_msg.set('Selecione um texto para usar o conta-gotas.')
+            return
+        est['gota'] = chave
+        tela.configure(cursor='crosshair')
+        v_msg.set('Conta-gotas: clique na imagem, na cor que você quer usar. (Esc cancela)')
+
+    def pegar_cor(ev):
+        chave, est['gota'] = est['gota'], None
+        tela.configure(cursor='')
+        previa = est.get('previa')
+        x, y = ev.x - est['origem'][0], ev.y - est['origem'][1]
+        i = item()
+        if not previa or not i or not (0 <= x < previa.width and 0 <= y < previa.height):
+            v_msg.set('Conta-gotas cancelado: clique dentro da etiqueta.')
+            return
+        i[chave] = '#%02x%02x%02x' % previa.getpixel((int(x), int(y)))[:3]
+        v_msg.set(f'Cor escolhida: {i[chave]}')
+        agendar()
 
     def cor_fundo(chave):
         f = est['d']['fundo']
@@ -615,6 +677,9 @@ def montar_aba(aba, proporcao, ao_gerar):
 
     def clicou(ev):
         tela.focus_set()
+        if est.get('gota'):
+            pegar_cor(ev)
+            return
         x, y = ev.x - est['origem'][0], ev.y - est['origem'][1]
         achado = None
         for n in range(len(est['caixas']) - 1, -1, -1):
@@ -639,11 +704,32 @@ def montar_aba(aba, proporcao, ao_gerar):
             f['x'], f['y'] = min(max(ix - dx * 2, 0), 1), min(max(iy - dy * 2, 0), 1)
         agendar()
 
+    def valor_da_escala(chave):
+        v = float(escalas[chave].get())
+        return round(v) if chave == 'giro' else round(v, 4)
+
+    def mostrar_numero(chave):
+        _, v_num, mult = numeros[chave]
+        v_num.set(f'{round(float(escalas[chave].get()) * mult, 1):g}')
+
+    def numero_digitado(chave, _=None):
+        _, v_num, mult = numeros[chave]
+        escala = escalas[chave]
+        try:
+            valor = float(v_num.get().replace(',', '.').replace('%', '')) / mult
+        except ValueError:
+            mostrar_numero(chave)
+            return
+        escala.set(min(max(valor, float(escala.cget('from'))), float(escala.cget('to'))))
+        mostrar_numero(chave)
+        mudar(chave, valor_da_escala(chave))
+
     def rolou(ev):
         escala = escalas['tamanho']
         if not escala.instate(['disabled']):
             fator = 1.04 if ev.delta > 0 else 1 / 1.04
             escala.set(min(max(float(escala.get()) * fator, escala.cget('from')), escala.cget('to')))
+            mostrar_numero('tamanho')
             mudar('tamanho', float(escala.get()))
 
     def seta(dx, dy):
@@ -654,7 +740,11 @@ def montar_aba(aba, proporcao, ao_gerar):
             agendar()
 
     for chave, escala in escalas.items():
-        escala.configure(command=lambda v, c=chave: mudar(c, round(float(v)) if c == 'giro' else round(float(v), 4)))
+        escala.configure(command=lambda v, c=chave: (mostrar_numero(c), mudar(c, valor_da_escala(c))))
+        spin = numeros[chave][0]
+        spin.configure(command=lambda c=chave: numero_digitado(c))
+        spin.bind('<Return>', lambda _e, c=chave: numero_digitado(c))
+        spin.bind('<FocusOut>', lambda _e, c=chave: numero_digitado(c))
     caixa_texto.bind('<<Modified>>', texto_digitado)
     lista_itens.bind('<<ListboxSelect>>', lambda _e: lista_itens.curselection() and selecionar(lista_itens.curselection()[0]))
     v_busca.trace_add('write', filtrar_fontes)
@@ -663,6 +753,7 @@ def montar_aba(aba, proporcao, ao_gerar):
     tela.bind('<B1-Motion>', arrastou)
     tela.bind('<MouseWheel>', rolou)
     tela.bind('<Delete>', lambda _e: excluir())
+    tela.bind('<Escape>', lambda _e: (est.update(gota=None), tela.configure(cursor='')))
     for tecla, d in (('Left', (-1, 0)), ('Right', (1, 0)), ('Up', (0, -1)), ('Down', (0, 1))):
         tela.bind(f'<{tecla}>', lambda _e, d=d: seta(*d))
     filtrar_fontes()
@@ -691,6 +782,17 @@ def _autoteste():
         d['itens'][0]['caminho'] = str(Path(pasta) / 'sumiu.png')
         assert renderizar(d, 800, 3.386)[2]
         assert caminho_livre(Path(pasta), 'bola').name == 'bola (2).png'
+    t = novo_texto('Ana Maria\nBia')
+    t.update(contorno=0, cor='#000000')
+    lado = {}
+    for modo in ('esquerda', 'centro', 'direita', 'justificar'):
+        c = camada(dict(t, alinhar=modo), 732).getchannel('A')
+        linha_curta = c.crop((0, c.height * 3 // 4, c.width, c.height)).getbbox()  # "Bia", a linha de baixo
+        lado[modo] = (linha_curta[0], c.width - linha_curta[2])
+    assert lado['esquerda'][0] < lado['centro'][0] < lado['direita'][0], lado
+    assert lado['justificar'][0] == lado['esquerda'][0]
+    j = camada(dict(novo_texto('A B\nlinha comprida aqui'), contorno=0, alinhar='justificar'), 732)
+    assert j.width > 100
     assert nome_da_arte({'itens': [novo_texto('Ana:\nPré/I')]}) == 'Ana PréI'
     todas = listar_fontes()
     sem = [n for n, a in todas.items() if amostra(n, a, 25, '#ffffff') is None]
