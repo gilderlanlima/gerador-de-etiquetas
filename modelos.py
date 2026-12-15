@@ -72,25 +72,44 @@ def _arranjos(d, folga, largura, altura, redondo):
                 yield [fileira(d / 2 + i * salto, d if i % 2 else d / 2) for i in range(n)]
 
 
-def planejar(tamanho_mm, redondo, folga_fixa=None):
-    """Melhor aproveitamento. Empate: prefere as marcas padrão e depois a maior folga."""
+def _grade(w, h, folga, largura, altura):
+    """Quadrados ou retângulos w x h em colunas (cada coluna = uma fileira de centros)."""
+    cabe = lambda sobra, p: int(sobra / p + 1e-9) + 1 if sobra >= -1e-9 else 0
+    colunas, linhas = cabe(largura - w, w + folga), cabe(altura - h, h + folga)
+    return [[(w / 2 + i * (w + folga), h / 2 + j * (h + folga)) for j in range(linhas)] for i in range(colunas)]
+
+
+def planejar(tamanho_mm, redondo, folga_fixa=None, altura_mm=None, raio=CANTO_QUADRADO, cantos=(True, True, True, True)):
+    """Melhor aproveitamento. Empate: prefere as marcas padrão e depois a maior folga.
+
+    `tamanho_mm` é o diâmetro (redondo) ou a largura; `altura_mm` só vale para quadrado/retângulo.
+    O retângulo também é testado girado em 90 graus, e a arte gira junto.
+    `raio` (mm) e `cantos` (sup. esq., sup. dir., inf. dir., inf. esq., como a etiqueta é vista) valem só para quadrado/retângulo.
+    """
+    altura_mm = tamanho_mm if redondo or not altura_mm else altura_mm
+    orientacoes = [(tamanho_mm, altura_mm, False)]
+    if not redondo and tamanho_mm != altura_mm:
+        orientacoes.append((altura_mm, tamanho_mm, True))
     melhor = None
     for folga in ((folga_fixa,) if folga_fixa is not None else (1.0, 0.5, 0.1)):
         sangria = 0.0 if redondo else min(folga / 2, 1.0)  # no wave os círculos se encostam
         for marcas in (MARCAS_PADRAO, MARCAS_BORDA):
             ax0, ay0, ax1, ay1 = area_livre(marcas, sangria)
-            for fileiras in _arranjos(tamanho_mm, folga, ax1 - ax0, ay1 - ay0, redondo):
-                fileiras = [f for f in fileiras if f]
-                pontos = [p for f in fileiras for p in f]
-                chave = (len(pontos), marcas == MARCAS_PADRAO, folga, -len(fileiras))
-                if pontos and (melhor is None or chave > melhor[0]):
-                    # centraliza o conjunto na área livre
-                    xs, ys = [p[0] for p in pontos], [p[1] for p in pontos]
-                    dx = ax0 + (ax1 - ax0 - (max(xs) + min(xs))) / 2
-                    dy = ay0 + (ay1 - ay0 - (max(ys) + min(ys))) / 2
-                    fileiras = [[(x + dx, y + dy) for x, y in f] for f in fileiras]
-                    melhor = (chave, {'tamanho': tamanho_mm, 'redondo': redondo, 'folga': folga, 'sangria': sangria,
-                                      'marcas': marcas, 'fileiras': fileiras, 'centros': [p for f in fileiras for p in f]})
+            for w, h, girado in orientacoes:
+                arranjos = _arranjos(w, folga, ax1 - ax0, ay1 - ay0, True) if redondo else [_grade(w, h, folga, ax1 - ax0, ay1 - ay0)]
+                for fileiras in arranjos:
+                    fileiras = [f for f in fileiras if f]
+                    pontos = [p for f in fileiras for p in f]
+                    chave = (len(pontos), marcas == MARCAS_PADRAO, folga, -len(fileiras), not girado)
+                    if pontos and (melhor is None or chave > melhor[0]):
+                        # centraliza o conjunto na área livre
+                        xs, ys = [p[0] for p in pontos], [p[1] for p in pontos]
+                        dx = ax0 + (ax1 - ax0 - (max(xs) + min(xs))) / 2
+                        dy = ay0 + (ay1 - ay0 - (max(ys) + min(ys))) / 2
+                        fileiras = [[(x + dx, y + dy) for x, y in f] for f in fileiras]
+                        melhor = (chave, {'tamanho': tamanho_mm, 'largura': tamanho_mm, 'altura': altura_mm, 'w': w, 'h': h,
+                                          'girado': girado, 'raio': raio, 'cantos': tuple(cantos), 'redondo': redondo, 'folga': folga, 'sangria': sangria,
+                                          'marcas': marcas, 'fileiras': fileiras, 'centros': [p for f in fileiras for p in f]})
     if melhor is None:
         raise ValueError('Esse tamanho não cabe na folha A4.')
     return melhor[1]
@@ -130,18 +149,34 @@ def _onda(centros, d):
     return pontos
 
 
-def _quadrado(cx, cy, d):
-    """Corte de um quadrado de cantos arredondados, mais o sobrecorte no final."""
-    r = d / 2
-    c = min(CANTO_QUADRADO, r)
-    meio = (cx - r, cy)
+def _quadrado(cx, cy, w, h, raio=CANTO_QUADRADO, cantos=(True, True, True, True)):
+    """Corte de um retângulo, mais o sobrecorte no final.
+
+    `cantos` diz quais cantos são arredondados, na ordem do trajeto na folha (y cresce para baixo):
+    inferior esquerdo, inferior direito, superior direito, superior esquerdo. Os outros ficam em ângulo reto.
+    """
+    rx, ry = w / 2, h / 2
+    c = max(0.0, min(raio, rx, ry))
+    meio = (cx - rx, cy)
     pts = [meio]
-    for qx, qy, inicio in ((cx - r + c, cy + r - c, 180), (cx + r - c, cy + r - c, 90),
-                           (cx + r - c, cy - r + c, 0), (cx - r + c, cy - r + c, 270)):
+    for (sx, sy, inicio), redondo in zip(((-1, 1, 180), (1, 1, 90), (1, -1, 0), (-1, -1, 270)), cantos):
+        if c <= 0 or not redondo:
+            pts.append((cx + sx * rx, cy + sy * ry))
+            continue
+        qx, qy = cx + sx * (rx - c), cy + sy * (ry - c)
         for k in range(7):
             ang = math.radians(inicio - 15 * k)
             pts.append((qx + c * math.cos(ang), qy + c * math.sin(ang)))
-    return pts + [meio, (cx - r, cy + SOBRECORTE)]
+    return pts + [meio, (cx - rx, cy + SOBRECORTE)]
+
+
+def cantos_na_folha(cantos, girado):
+    """Cantos escolhidos (sup. esq., sup. dir., inf. dir., inf. esq.) na ordem do corte: inf. esq., inf. dir., sup. dir., sup. esq.
+
+    Se o retângulo foi girado 90 graus (anti-horário) na folha, cada canto vai para o seu novo lugar.
+    """
+    se, sd, id_, ie = cantos
+    return (se, ie, id_, sd) if girado else (ie, id_, sd, se)
 
 
 def caminhos(plano):
@@ -152,7 +187,8 @@ def caminhos(plano):
         if plano['redondo']:  # cobrinha: vai para a direita, volta para a esquerda e desce para a próxima
             saida.append(_onda(fileira, d))
         else:
-            saida += [_quadrado(x, y, d) for x, y in (fileira[::-1] if n % 2 else fileira)]
+            na_folha = cantos_na_folha(plano.get('cantos', (True,) * 4), plano.get('girado'))
+            saida += [_quadrado(x, y, plano['w'], plano['h'], plano.get('raio', CANTO_QUADRADO), na_folha) for x, y in (fileira[::-1] if n % 2 else fileira)]
     return saida
 
 
@@ -199,10 +235,18 @@ def desenhar_marcas(pg, marcas_gabarito, posicao=MARCAS_PADRAO):
         sh.commit()
 
 
-def preparar_adesivo(img, plano, zoom=1.0, dpi=DPI_ARTE):
-    """Imagem preenchendo o adesivo (com a sangria); redondo sai recortado em círculo."""
-    lado = round((plano['tamanho'] + 2 * plano['sangria']) / 25.4 * dpi)
-    escala = lado / min(img.size) * zoom
+def preparar_adesivo(img, plano, zoom=1.0, dpi=DPI_ARTE, margem=0.0, inteira=False):
+    """Imagem preenchendo o adesivo (com a sangria); redondo sai recortado em círculo.
+
+    Se o retângulo foi girado na folha, a arte é desenhada em pé e gira junto com ele.
+    `margem` (mm) deixa uma borda em volta da arte, medida a partir do corte; `inteira` mostra a imagem toda (sem cortar as pontas).
+    """
+    mm = lambda v: round((v + 2 * plano['sangria']) / 25.4 * dpi)
+    largura, altura = (mm(plano['h']), mm(plano['w'])) if plano.get('girado') else (mm(plano['w']), mm(plano['h']))
+    inset = round((plano['sangria'] + margem) / 25.4 * dpi) if margem > 0 else 0
+    caixa = (max(1, largura - 2 * inset), max(1, altura - 2 * inset))
+    escolher_escala = min if inteira else max
+    escala = escolher_escala(caixa[0] / img.width, caixa[1] / img.height) * zoom
     w, h = max(1, round(img.width * escala)), max(1, round(img.height * escala))
     fundo = (255, 255, 255)
     if plano.get('botton'):  # arte reduzida: a volta do botton continua na cor da borda dela, sem anel branco
@@ -211,13 +255,15 @@ def preparar_adesivo(img, plano, zoom=1.0, dpi=DPI_ARTE):
         borda = [rgb.getpixel((x, y)) for x in range(0, w0, max(1, w0 // 50)) for y in (0, h0 - 1)]
         borda += [rgb.getpixel((x, y)) for y in range(0, h0, max(1, h0 // 50)) for x in (0, w0 - 1)]
         fundo = tuple(sorted(canal)[len(borda) // 2] for canal in zip(*borda))
-    quadro = Image.new('RGB', (lado, lado), fundo)
-    quadro.paste(img.resize((w, h), Image.LANCZOS), ((lado - w) // 2, (lado - h) // 2))
+    quadro = Image.new('RGB', (largura, altura), fundo)
+    miolo = Image.new('RGB', caixa, fundo)
+    miolo.paste(img.resize((w, h), Image.LANCZOS), ((caixa[0] - w) // 2, (caixa[1] - h) // 2))
+    quadro.paste(miolo, (inset, inset))
     if plano['redondo']:
-        mascara = Image.new('L', (lado * 4, lado * 4), 0)
-        ImageDraw.Draw(mascara).ellipse((0, 0, lado * 4 - 1, lado * 4 - 1), fill=255)
-        quadro.putalpha(mascara.resize((lado, lado), Image.LANCZOS))
-    return quadro
+        mascara = Image.new('L', (largura * 4, altura * 4), 0)
+        ImageDraw.Draw(mascara).ellipse((0, 0, largura * 4 - 1, altura * 4 - 1), fill=255)
+        quadro.putalpha(mascara.resize((largura, altura), Image.LANCZOS))
+    return quadro.rotate(90, expand=True) if plano.get('girado') else quadro
 
 
 def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False, guias=False):
@@ -228,9 +274,9 @@ def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False, guias=
     if adesivo is not None:
         buf = io.BytesIO()
         adesivo.save(buf, 'PNG', compress_level=6)
-        lado, xref = plano['tamanho'] + 2 * plano['sangria'], None
+        lw, lh, xref = plano['w'] + 2 * plano['sangria'], plano['h'] + 2 * plano['sangria'], None
         for cx, cy in plano['centros']:
-            r = fitz.Rect(cx - lado / 2, cy - lado / 2, cx + lado / 2, cy + lado / 2) * PT
+            r = fitz.Rect(cx - lw / 2, cy - lh / 2, cx + lw / 2, cy + lh / 2) * PT
             if xref is None:
                 xref = pg.insert_image(r, stream=buf.getvalue())
             else:
@@ -255,8 +301,11 @@ def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False, guias=
 def nome_modelo(plano):
     if plano.get('botton'):
         return f'Botton {plano["botton"]} mm (corte {plano["tamanho"]:g} mm) - {len(plano["centros"])} un'
-    t = f'{plano["tamanho"] / 10:g}'.replace('.', ',')
-    return f'{"Redondo" if plano["redondo"] else "Quadrado"} {t}x{t} cm - {len(plano["centros"])} un'
+    cm = lambda mm: f'{mm / 10:g}'.replace('.', ',')
+    if plano['redondo']:
+        return f'Redondo {cm(plano["tamanho"])}x{cm(plano["tamanho"])} cm - {len(plano["centros"])} un'
+    tipo = 'Quadrado' if plano['largura'] == plano['altura'] else 'Retangular'
+    return f'{tipo} {cm(plano["largura"])}x{cm(plano["altura"])} cm - {len(plano["centros"])} un'
 
 
 def salvar_par(plano, marcas_gabarito, destino_pdf, adesivo=None):
@@ -348,12 +397,19 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
     est = {'grande': None, 'pequena': None, 'agendado': None, 'foto': None}
     v_forma = tk.StringVar(value=cfg.get('modelo_forma', 'redondo'))
     v_tam = tk.StringVar(value=cfg.get('modelo_tamanho', '3'))
+    v_alt = tk.StringVar(value=cfg.get('modelo_altura', cfg.get('modelo_tamanho', '3')))
     v_folga = tk.BooleanVar(value=cfg.get('modelo_folga', False))
+    v_raio = tk.StringVar(value=cfg.get('modelo_raio', f'{CANTO_QUADRADO:g}'.replace('.', ',')))
+    v_cantos = [tk.BooleanVar(value=v) for v in cfg.get('modelo_cantos', [True, True, True, True])]
+    v_margem = tk.StringVar(value=cfg.get('modelo_margem', '0'))
+    v_inteira = tk.BooleanVar(value=cfg.get('modelo_inteira', False))
+    v_proporcao = tk.BooleanVar(value=cfg.get('modelo_proporcao', False))
+    seguir_proporcao = lambda *_: None
     v_botton = tk.IntVar(value=cfg.get('botton_tamanho', 44))
     v_arte = tk.StringVar()
     v_nome_arte = tk.StringVar(value='Nenhuma imagem escolhida')
     v_nome = tk.StringVar()
-    v_msg = tk.StringVar(value='Escolha o tamanho e a imagem.' if bottons else 'Escolha o formato, o tamanho e a imagem.')
+    v_msg = tk.StringVar(value='Escolha o tamanho e a imagem.' if bottons else 'Escolha o formato e o tamanho. Sem imagem, salva só o gabarito com o corte.')
     v_info = tk.StringVar()
 
     lateral = tema.cartao(aba, 18, width=px(350))
@@ -370,16 +426,82 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
         for mm in BOTTONS:
             ttk.Radiobutton(linha, text=f'{mm} mm', value=mm, variable=v_botton).pack(side='left', padx=(0, px(18)))
     else:
-        for rotulo, valor in (('Redondo', 'redondo'), ('Quadrado', 'quadrado')):
+        for rotulo, valor in (('Redondo', 'redondo'), ('Quadrado ou retângulo', 'quadrado')):
             ttk.Radiobutton(linha, text=rotulo, value=valor, variable=v_forma).pack(side='left', padx=(0, px(14)))
-        ttk.Label(linha, text='cm', style='Suave.TLabel').pack(side='right')
-        ttk.Combobox(linha, textvariable=v_tam, width=5, values=[f'{t:g}'.replace('.', ',') for t in TAMANHOS_CM]).pack(side='right', padx=(0, px(6)))
+        medidas = ttk.Frame(lateral)
+        medidas.pack(fill='x', pady=(px(10), 0))
+        rotulo_larg = ttk.Label(medidas, text='Largura', style='Suave.TLabel')
+        rotulo_larg.pack(side='left')
+        valores = [f'{t:g}'.replace('.', ',') for t in TAMANHOS_CM]
+        ttk.Combobox(medidas, textvariable=v_tam, width=5, values=valores).pack(side='left', padx=(px(6), px(10)))
+        grupo_alt = ttk.Frame(medidas)
+        ttk.Label(grupo_alt, text='Altura', style='Suave.TLabel').pack(side='left')
+        ttk.Combobox(grupo_alt, textvariable=v_alt, width=5, values=valores).pack(side='left', padx=(px(6), 0))
+        unidade = ttk.Label(medidas, text='cm', style='Suave.TLabel')
+        unidade.pack(side='left', padx=(px(6), 0))
+
+        grupo_cantos = ttk.Frame(lateral)
+        linha_raio = ttk.Frame(grupo_cantos)
+        linha_raio.pack(fill='x')
+        ttk.Label(linha_raio, text='Cantos arredondados', style='Suave.TLabel').pack(side='left')
+        ttk.Combobox(linha_raio, textvariable=v_raio, width=4, values=[str(n) for n in range(0, 16)]).pack(side='left', padx=(px(8), px(6)))
+        ttk.Label(linha_raio, text='mm', style='Suave.TLabel').pack(side='left')
+        escolha = ttk.Frame(grupo_cantos)
+        escolha.pack(fill='x', pady=(px(4), 0))
+        for i, (rotulo, var) in enumerate(zip(('Superior esquerdo', 'Superior direito', 'Inferior esquerdo', 'Inferior direito'),
+                                              (v_cantos[0], v_cantos[1], v_cantos[3], v_cantos[2]))):
+            ttk.Checkbutton(escolha, text=rotulo, variable=var).grid(row=i // 2, column=i % 2, sticky='w', padx=(0, px(14)))
+
+        def ajustar_campos(*_):  # redondo: só o diâmetro; quadrado/retângulo: largura e altura
+            redondo = v_forma.get() == 'redondo'
+            rotulo_larg.configure(text='Diâmetro' if redondo else 'Largura')
+            if redondo:
+                grupo_alt.pack_forget()
+                grupo_cantos.pack_forget()
+            else:
+                grupo_alt.pack(side='left', before=unidade)
+                grupo_cantos.pack(fill='x', pady=(px(10), 0), after=medidas)
+
+        def acompanhar_largura(*_):  # quadrado: a altura segue a largura enquanto as duas forem iguais
+            if est.get('largura_ant') == v_alt.get() or not v_alt.get():
+                v_alt.set(v_tam.get())
+            est['largura_ant'] = v_tam.get()
+
+        def seguir_proporcao_da_imagem(*_):  # altura = largura x proporção da imagem (a imagem entra inteira, sem cortar)
+            if not v_proporcao.get() or est['grande'] is None or v_forma.get() == 'redondo':
+                return
+            try:
+                larg = float(v_tam.get().replace(',', '.').strip())
+            except ValueError:
+                return
+            iw, ih = est['grande'].size
+            est['largura_ant'] = v_tam.get()
+            v_alt.set(f'{larg * ih / iw:.1f}'.replace('.', ',').removesuffix(',0'))
+
+        seguir_proporcao = seguir_proporcao_da_imagem
+        est['largura_ant'] = v_tam.get()
+        v_tam.trace_add('write', acompanhar_largura)
+        v_tam.trace_add('write', seguir_proporcao_da_imagem)
+        v_forma.trace_add('write', ajustar_campos)
+        ajustar_campos()
     ttk.Checkbutton(lateral, text='Deixar 1 mm entre os cortes', variable=v_folga).pack(anchor='w', pady=(px(8), 0))
     ttk.Label(lateral, textvariable=v_info, wraplength=px(310), justify='left', style='Suave.TLabel').pack(anchor='w', pady=(px(6), 0))
 
     tema.secao(lateral, 'Imagem', 2, topo=14)
     ttk.Entry(lateral, textvariable=v_nome_arte, state='readonly', takefocus=False).pack(fill='x')
-    ttk.Button(lateral, text='Escolher imagem...', command=lambda: escolher()).pack(fill='x', pady=(px(8), 0))
+    botoes_img = ttk.Frame(lateral)
+    botoes_img.pack(fill='x', pady=(px(8), 0))
+    ttk.Button(botoes_img, text='Escolher imagem...', command=lambda: escolher()).pack(side='left', fill='x', expand=True)
+    ttk.Button(botoes_img, text='Sem imagem', command=lambda: sem_imagem()).pack(side='left', padx=(px(8), 0))
+    if not bottons:
+        ttk.Checkbutton(lateral, text='Imagem inteira (sem cortar as pontas)', variable=v_inteira).pack(anchor='w', pady=(px(8), 0))
+        ttk.Checkbutton(lateral, text='Altura segue a proporção da imagem', variable=v_proporcao,
+                        command=lambda: seguir_proporcao()).pack(anchor='w', pady=(px(4), 0))
+        linha_margem = ttk.Frame(lateral)
+        linha_margem.pack(fill='x', pady=(px(8), 0))
+        ttk.Label(linha_margem, text='Margem da imagem', style='Suave.TLabel').pack(side='left')
+        ttk.Combobox(linha_margem, textvariable=v_margem, width=4, values=[str(n) for n in range(0, 11)]).pack(side='left', padx=(px(8), px(6)))
+        ttk.Label(linha_margem, text='mm', style='Suave.TLabel').pack(side='left')
     escalas, confirmar = {}, []
     for chave, rotulo, de, ate, valor in (('zoom', 'Zoom', 50, 200, 100), ('sat', 'Saturação', 0, 30, cfg.get('saturacao', 10))):
         linha = ttk.Frame(lateral)
@@ -404,13 +526,34 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
     def plano_atual():
         if bottons:
             return planejar_botton(v_botton.get(), 1.0 if v_folga.get() else None)
+        def cm_de(texto, nome):
+            try:
+                cm = float(texto.lower().split('x')[0].replace('cm', '').replace(',', '.').strip())
+            except ValueError:
+                raise ValueError(f'Digite {nome} em centímetros, por exemplo 3 ou 3,5.') from None
+            if not 1 <= cm <= 20:
+                raise ValueError(f'Use {nome} entre 1 e 20 cm.')
+            return cm * 10
+
+        redondo = v_forma.get() == 'redondo'
+        largura = cm_de(v_tam.get(), 'o diâmetro' if redondo else 'a largura')
+        altura = None if redondo else cm_de(v_alt.get(), 'a altura')
         try:
-            cm = float(v_tam.get().lower().split('x')[0].replace('cm', '').replace(',', '.').strip())
+            raio = float(v_raio.get().lower().replace('mm', '').replace(',', '.').strip() or 0)
         except ValueError:
-            raise ValueError('Digite o tamanho em centímetros, por exemplo 3 ou 3,5.') from None
-        if not 1 <= cm <= 20:
-            raise ValueError('Use um tamanho entre 1 e 20 cm.')
-        return planejar(cm * 10, v_forma.get() == 'redondo', 1.0 if v_folga.get() else None)
+            raise ValueError('Digite o arredondamento em milímetros, por exemplo 2 ou 2,5.') from None
+        if not 0 <= raio <= 50:
+            raise ValueError('Use um arredondamento entre 0 e 50 mm.')
+        return planejar(largura, redondo, 1.0 if v_folga.get() else None, altura, raio, tuple(v.get() for v in v_cantos))
+
+    def margem_atual():
+        try:
+            m = float(v_margem.get().lower().replace('mm', '').replace(',', '.').strip() or 0)
+        except ValueError:
+            raise ValueError('Digite a margem em milímetros, por exemplo 2 ou 2,5.') from None
+        if not 0 <= m <= 30:
+            raise ValueError('Use uma margem entre 0 e 30 mm.')
+        return m
 
     def agendar(*_):
         if est['agendado']:
@@ -432,21 +575,24 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
             v_info.set(f'{len(plano["centros"])} bottons por folha. Corte de {plano["tamanho"]} mm; aparecem {plano["botton"]} mm '
                        f'na frente. Deixe o texto dentro de {plano["segura"]} mm.')
         else:
-            v_info.set(f'{len(plano["centros"])} adesivos por folha, {entre}.{perto}')
+            girado = ' Girados em 90° para caber mais.' if plano['girado'] else ''
+            v_info.set(f'{len(plano["centros"])} adesivos por folha, {entre}.{girado}{perto}')
         try:
             adesivo = None
             if est['pequena'] is not None:
                 adesivo = preparar_adesivo(aplicar_saturacao(est['pequena'], int(escalas['sat'].get())), plano,
-                                           escalas['zoom'].get() / 100, dpi=120)
+                                           escalas['zoom'].get() / 100, dpi=120, margem=margem_atual(), inteira=v_inteira.get())
             doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True, guias=True)
             folha = doc[0].rect
             fator = max(min((tela.winfo_width() - px(36)) / folha.width, (tela.winfo_height() - px(36)) / folha.height), 0.2)
             est['foto'] = tk.PhotoImage(data=doc[0].get_pixmap(matrix=fitz.Matrix(fator, fator), alpha=False).tobytes('png'))
             tema.mostrar_folha(tela, est['foto'])
             if est['grande'] is not None:
-                dpi = min(est['grande'].size) / (plano['tamanho'] / 25.4) / (escalas['zoom'].get() / 100)
+                dpi = 25.4 * min(est['grande'].width / plano['w'], est['grande'].height / plano['h']) / (escalas['zoom'].get() / 100)
                 v_msg.set(f'Atenção: imagem com pouca resolução (~{dpi:.0f} dpi).' if dpi < 200
                           else 'Tudo pronto para salvar.')
+            elif not bottons:
+                v_msg.set('Sem imagem: vai salvar só o gabarito com o corte.')
         except Exception as e:  # noqa: BLE001
             v_msg.set(f'Não foi possível montar a pré-visualização: {e}')
 
@@ -468,6 +614,13 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
         v_nome.set(Path(caminho).stem)
         cfg['pasta_imagens'] = str(Path(caminho).parent)
         gravar_config(cfg)
+        seguir_proporcao()
+        agendar()
+
+    def sem_imagem():
+        est['grande'] = est['pequena'] = None
+        v_arte.set('')
+        v_nome_arte.set('Nenhuma imagem escolhida')
         agendar()
 
     def abrir(pasta):
@@ -477,11 +630,8 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
     def salvar():
         for ajustar in confirmar:
             ajustar()
-        if est['grande'] is None:
-            messagebox.showwarning('Imagem', 'Escolha a imagem primeiro.')
-            return
         nome = re.sub(r'[\\/:*?"<>|]', '', v_nome.get()).strip(' .')
-        if not nome:
+        if est['grande'] is not None and not nome:
             messagebox.showwarning('Nome', 'Digite o nome do arquivo ou o número do pedido.')
             return
         try:
@@ -490,24 +640,28 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
             if pasta is None:
                 return
             pasta.mkdir(parents=True, exist_ok=True)
-            destino = pasta / f'{nome} - {nome_modelo(plano)}.pdf'
+            destino = pasta / (f'{nome} - {nome_modelo(plano)}.pdf' if nome else f'{nome_modelo(plano)}.pdf')
             if destino.exists() and not messagebox.askyesno('Arquivo existe', f'{destino.name} já existe. Substituir?'):
                 return
             v_msg.set('Gerando em alta qualidade...')
             aba.update_idletasks()
-            adesivo = preparar_adesivo(aplicar_saturacao(est['grande'], int(escalas['sat'].get())), plano, escalas['zoom'].get() / 100)
+            adesivo = None if est['grande'] is None else preparar_adesivo(
+                aplicar_saturacao(est['grande'], int(escalas['sat'].get())), plano, escalas['zoom'].get() / 100,
+                margem=margem_atual(), inteira=v_inteira.get())
             salvar_par(plano, marcas_gabarito, destino, adesivo)
             if bottons:
                 cfg['botton_tamanho'] = v_botton.get()
             else:
-                cfg.update(modelo_forma=v_forma.get(), modelo_tamanho=v_tam.get(), modelo_folga=v_folga.get())
+                cfg.update(modelo_forma=v_forma.get(), modelo_tamanho=v_tam.get(), modelo_altura=v_alt.get(), modelo_folga=v_folga.get(), modelo_raio=v_raio.get(),
+                           modelo_cantos=[v.get() for v in v_cantos], modelo_margem=v_margem.get(),
+                           modelo_inteira=v_inteira.get(), modelo_proporcao=v_proporcao.get())
             gravar_config(cfg)
             v_msg.set(f'Salvos em {pasta}:\n{destino.name}\n{destino.with_suffix(".plt").name}')
             messagebox.showinfo('Pronto', f'PDF e PLT salvos em:\n{pasta}')
         except Exception as e:  # noqa: BLE001
             messagebox.showerror('Erro ao salvar', str(e))
 
-    for variavel in (v_forma, v_tam, v_folga, v_botton):
+    for variavel in (v_forma, v_tam, v_alt, v_folga, v_botton, v_raio, v_margem, v_inteira, *v_cantos):
         variavel.trace_add('write', agendar)
     tela.bind('<Configure>', agendar)
 
@@ -530,15 +684,18 @@ def _autoteste():
         for cm in TAMANHOS_CM:
             p = planejar(cm * 10, redondo)
             d, pts = p['tamanho'], p['centros']
+            w, h = p['w'], p['h']
             fileira_de = [n for n, f in enumerate(p['fileiras']) for _ in f]
             for i, a in enumerate(pts):
                 for j in range(i + 1, len(pts)):
                     b = pts[j]
-                    dist = math.dist(a, b) if redondo else max(abs(a[0] - b[0]), abs(a[1] - b[1]))
                     minimo = d if redondo and fileira_de[i] == fileira_de[j] else d + p['folga']
-                    assert dist >= minimo - 1e-6, (cm, redondo, dist, minimo)
+                    if redondo:
+                        assert math.dist(a, b) >= minimo - 1e-6, (cm, redondo, a, b)
+                    else:
+                        assert abs(a[0] - b[0]) >= w + p['folga'] - 1e-6 or abs(a[1] - b[1]) >= h + p['folga'] - 1e-6, (cm, a, b)
             ax0, ay0, ax1, ay1 = area_livre(p['marcas'], p['sangria'])
-            assert all(ax0 - 1e-6 <= x - d / 2 and x + d / 2 <= ax1 + 1e-6 and ay0 - 1e-6 <= y - d / 2 and y + d / 2 <= ay1 + 1e-6
+            assert all(ax0 - 1e-6 <= x - w / 2 and x + w / 2 <= ax1 + 1e-6 and ay0 - 1e-6 <= y - h / 2 and y + h / 2 <= ay1 + 1e-6
                        for x, y in pts), (cm, redondo)
             cortes = ler_contornos(gerar_plt(p))
             assert len(cortes) == (len(p['fileiras']) if redondo else len(pts))
@@ -550,9 +707,9 @@ def _autoteste():
                     buraco = max((b - a) % 360 for a, b in zip(angulos, angulos[1:] + angulos[:1]))
                     assert buraco < 3, (cm, q, buraco)
                 else:
-                    for canto in ((q[0] - d / 2, q[1]), (q[0] + d / 2, q[1]), (q[0], q[1] - d / 2 + 0), (q[0], q[1] + d / 2)):
-                        a, b = canto
-                        assert any(abs(x - a) < d / 2 + 0.1 and abs(y - b) < d / 2 + 0.1 for x, y in faca)
+                    perto = [(x, y) for x, y in faca if abs(x - q[0]) <= w / 2 + 0.1 and abs(y - q[1]) <= h / 2 + 0.1]
+                    assert max(x for x, _ in perto) >= q[0] + w / 2 - 0.1 and min(x for x, _ in perto) <= q[0] - w / 2 + 0.1, (cm, q)
+                    assert max(y for _, y in perto) >= q[1] + h / 2 - 0.1 and min(y for _, y in perto) <= q[1] - h / 2 + 0.1, (cm, q)
             if redondo:  # nenhum salto da faca com a lâmina abaixada
                 assert all(math.dist(c[i], c[i + 1]) < 0.45 * UNID for c in cortes for i in range(len(c) - 1))
             print(f'{nome_modelo(p):32} folga {p["folga"]:g} mm | marcas {"padrão" if p["marcas"] == MARCAS_PADRAO else "borda"}')
@@ -570,6 +727,26 @@ def _autoteste():
         for f, c in zip(p['fileiras'], caminhos(p)):  # fileira deitada, começando pela esquerda, de cima para baixo
             assert len({round(y, 6) for _, y in f}) == 1 and f[0] == min(f) and abs(c[0][0] - f[0][0]) < 1e-6
         assert [f[0][1] for f in p['fileiras']] == sorted(f[0][1] for f in p['fileiras'])
+    for larg, alt in ((30, 50), (50, 30), (25, 100), (200, 20)):  # retângulos, inclusive girados
+        p = planejar(larg, False, None, alt)
+        assert {round(p['w']), round(p['h'])} == {larg, alt} and p['largura'] == larg and p['altura'] == alt
+        assert all(max(abs(a[0] - b[0]) - p['w'], abs(a[1] - b[1]) - p['h']) >= p['folga'] - 1e-6
+                   for i, a in enumerate(p['centros']) for b in p['centros'][i + 1:]), (larg, alt)
+        art = preparar_adesivo(Image.new('RGB', (400, 300), (9, 9, 9)), p, dpi=50)
+        assert abs(art.width / art.height / ((p['w'] + 2 * p['sangria']) / (p['h'] + 2 * p['sangria'])) - 1) < 0.05
+        print(f'{nome_modelo(p):32} {"girado" if p["girado"] else "em pé"}')
+    for girado in (False, True):  # só o superior esquerdo da etiqueta arredondado: vira o canto certo na folha
+        q = _quadrado(100, 100, 50, 30, 5, cantos_na_folha((True, False, False, False), girado))
+        vivo = lambda x, y: any(math.dist(pt, (x, y)) < 1e-6 for pt in q)
+        vivos = {'se': vivo(75, 85), 'sd': vivo(125, 85), 'ie': vivo(75, 115), 'id': vivo(125, 115)}
+        esperado = {'se': True, 'sd': True, 'ie': False, 'id': True} if girado else {'se': False, 'sd': True, 'ie': True, 'id': True}
+        assert vivos == esperado, (girado, vivos)
+    pq = planejar(40, False, None, 40)
+    com = preparar_adesivo(Image.new('RGB', (200, 100), (0, 0, 255)), pq, dpi=50, margem=5, inteira=True)
+    assert com.getpixel((2, 2))[:3] == (255, 255, 255) and com.getpixel((com.width // 2, com.height // 2))[:3] == (0, 0, 255)
+    sem = preparar_adesivo(Image.new('RGB', (200, 100), (0, 0, 255)), pq, dpi=50)
+    assert sem.getpixel((2, 2))[:3] == (0, 0, 255)  # sem margem a arte vai até a sangria
+    assert len(_quadrado(0, 0, 30, 30, 0)) == 7 and len(_quadrado(0, 0, 30, 30, 3)) == 31
     assert len(planejar(30, True)['centros']) == 60 and len(planejar(40, True)['centros']) == 35
     print(f'autoteste OK | etiquetas 2027: maior diferença entre corte e gabarito {pior:.2f} mm')
 
