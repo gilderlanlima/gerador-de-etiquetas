@@ -290,23 +290,59 @@ def preparar_adesivo(img, plano, zoom=1.0, dpi=DPI_ARTE, margem=0.0, inteira=Fal
     return quadro.rotate(90, expand=True) if plano.get('girado') else quadro
 
 
-def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False, guias=False, fundo=None):
-    """Folha A4. Sem `adesivo` e com `mostrar_corte` vira o gabarito em branco. `fundo` (r, g, b) pinta a folha toda."""
+def distribuir(posicoes, quantidades, modo='blocos'):
+    """Qual imagem vai em cada posição da folha: lista com o índice da imagem de cada adesivo.
+
+    `quantidades`: uma por imagem; None = automática. As automáticas dividem igualmente o que sobra depois das fixas
+    (o resto vai para as primeiras). Se as fixas não preenchem a folha e não há automática, as posições que faltam
+    são completadas imagem a imagem, para não sobrar adesivo em branco. `modo` 'blocos' agrupa cada imagem em
+    sequência (fácil de separar na hora de cortar); 'alternadas' intercala uma de cada.
+    """
+    n = len(quantidades)
+    if n == 0 or posicoes <= 0:
+        return []
+    final, restante = [], posicoes
+    for q in quantidades:
+        usado = min(max(q or 0, 0), restante) if q is not None else 0
+        final.append(usado)
+        restante -= usado
+    autos = [i for i, q in enumerate(quantidades) if q is None]
+    destino = autos if autos else list(range(n))
+    for k in range(restante):
+        final[destino[k % len(destino)]] += 1
+    if modo == 'alternadas':
+        fila, mapa = list(final), []
+        while len(mapa) < posicoes:
+            for i in range(n):
+                if fila[i] > 0:
+                    mapa.append(i)
+                    fila[i] -= 1
+        return mapa
+    return [i for i, c in enumerate(final) for _ in range(c)]
+
+
+def montar_pdf(plano, marcas_gabarito, adesivo=None, mostrar_corte=False, guias=False, fundo=None, mapa=None):
+    """Folha A4. Sem `adesivo` e com `mostrar_corte` vira o gabarito em branco. `fundo` (r, g, b) pinta a folha toda.
+
+    `adesivo` pode ser uma lista de imagens; então `mapa` (de {@link distribuir}) diz qual vai em cada posição.
+    """
     doc = fitz.open()
     pg = doc.new_page(width=FOLHA[0] * PT, height=FOLHA[1] * PT)
     if fundo is not None:
         pg.draw_rect(pg.rect, color=None, fill=tuple(c / 255 for c in fundo))
     desenhar_marcas(pg, marcas_gabarito, plano['marcas'])
     if adesivo is not None:
-        buf = io.BytesIO()
-        adesivo.save(buf, 'PNG', compress_level=6)
-        lw, lh, xref = plano['w'] + 2 * plano['sangria'], plano['h'] + 2 * plano['sangria'], None
-        for cx, cy in plano['centros']:
+        lista = list(adesivo) if isinstance(adesivo, (list, tuple)) else [adesivo]
+        mapa = mapa if mapa is not None and len(lista) > 1 else [0] * len(plano['centros'])
+        lw, lh, xrefs = plano['w'] + 2 * plano['sangria'], plano['h'] + 2 * plano['sangria'], {}
+        for (cx, cy), indice in zip(plano['centros'], mapa):
             r = fitz.Rect(cx - lw / 2, cy - lh / 2, cx + lw / 2, cy + lh / 2) * PT
-            if xref is None:
-                xref = pg.insert_image(r, stream=buf.getvalue())
+            if indice not in xrefs:
+                buf = io.BytesIO()
+                lista[indice].save(buf, 'PNG', compress_level=6)
+                xrefs[indice] = pg.insert_image(r, stream=buf.getvalue())
             else:
-                pg.insert_image(r, xref=xref)
+                pg.insert_image(r, xref=xrefs[indice])
     if mostrar_corte:
         sh = pg.new_shape()
         for caminho in caminhos(plano):
@@ -334,10 +370,10 @@ def nome_modelo(plano):
     return f'{tipo} {cm(plano["largura"])}x{cm(plano["altura"])} cm - {len(plano["centros"])} un'
 
 
-def salvar_par(plano, marcas_gabarito, destino_pdf, adesivo=None, fundo=None):
+def salvar_par(plano, marcas_gabarito, destino_pdf, adesivo=None, fundo=None, mapa=None):
     """Grava o PDF e, com o mesmo nome, o PLT de corte."""
     destino_pdf = Path(destino_pdf)
-    montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=adesivo is None, guias=adesivo is None, fundo=fundo).save(str(destino_pdf), garbage=4, deflate=True)
+    montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=adesivo is None, guias=adesivo is None, fundo=fundo, mapa=mapa).save(str(destino_pdf), garbage=4, deflate=True)
     destino_pdf.with_suffix('.plt').write_bytes(gerar_plt(plano).encode('ascii'))
 
 
@@ -420,7 +456,7 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
 
     import tema
     px = tema.px
-    est = {'grande': None, 'pequena': None, 'agendado': None, 'foto': None, 'fundo': None, 'pix': None, 'origem': (0, 0), 'pegando': False}
+    est = {'imagens': [], 'grande': None, 'pequena': None, 'agendado': None, 'foto': None, 'fundo': None, 'pix': None, 'origem': (0, 0), 'pegando': False}
     v_forma = tk.StringVar(value=cfg.get('modelo_forma', 'redondo'))
     v_tam = tk.StringVar(value=cfg.get('modelo_tamanho', '3'))
     v_alt = tk.StringVar(value=cfg.get('modelo_altura', cfg.get('modelo_tamanho', '3')))
@@ -433,6 +469,8 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
     seguir_proporcao = lambda *_: None
     v_botton = tk.IntVar(value=cfg.get('botton_tamanho', 44))
     v_arte = tk.StringVar()
+    rotulos_distribuicao = {'Em blocos': 'blocos', 'Alternadas': 'alternadas'}
+    v_dist = tk.StringVar(value={v: k for k, v in rotulos_distribuicao.items()}.get(cfg.get('modelo_distribuicao', 'blocos'), 'Em blocos'))
     v_nome_arte = tk.StringVar(value='Nenhuma imagem escolhida')
     v_nome = tk.StringVar()
     v_msg = tk.StringVar(value='Escolha o tamanho e a imagem.' if bottons else 'Escolha o formato e o tamanho. Sem imagem, salva só o gabarito com o corte.')
@@ -549,8 +587,11 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
     ttk.Entry(lateral, textvariable=v_nome_arte, state='readonly', takefocus=False).pack(fill='x')
     botoes_img = ttk.Frame(lateral)
     botoes_img.pack(fill='x', pady=(px(6), 0))
-    ttk.Button(botoes_img, text='Escolher imagem...', command=lambda: escolher()).pack(side='left', fill='x', expand=True)
-    ttk.Button(botoes_img, text='Sem imagem', command=lambda: sem_imagem()).pack(side='left', padx=(px(8), 0))
+    ttk.Button(botoes_img, text='Escolher...', command=lambda: escolher()).pack(side='left', fill='x', expand=True)
+    ttk.Button(botoes_img, text='+ Adicionar', style='Discreto.TButton', command=lambda: escolher(adicionar=True)).pack(side='left', padx=(px(6), 0))
+    ttk.Button(botoes_img, text='Limpar', style='Discreto.TButton', command=lambda: sem_imagem()).pack(side='left', padx=(px(6), 0))
+    lista_imgs = ttk.Frame(lateral)
+    lista_imgs.pack(fill='x')
     if not bottons:
         ttk.Checkbutton(lateral, text='Imagem inteira (sem cortar as pontas)', variable=v_inteira).pack(anchor='w', pady=(px(4), 0))
         ttk.Checkbutton(lateral, text='Altura segue a proporção da imagem', variable=v_proporcao,
@@ -638,16 +679,64 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
         else:
             v_msg.set('Clique em cima da folha para pegar a cor.')
 
+    def quantidades_atuais():
+        quantidades = []
+        for imagem in est['imagens']:
+            texto = imagem['qtd'].get().strip()
+            if not texto:
+                quantidades.append(None)
+            elif texto.isdigit():
+                quantidades.append(int(texto))
+            else:
+                raise ValueError('A quantidade de cada imagem deve ser um número inteiro, ou fique em branco para dividir igual.')
+        return quantidades
+
+    def adesivos_atuais(plano, tamanho='grande', dpi=None):
+        """Uma arte pronta por imagem escolhida e o mapa de qual vai em cada posição da folha."""
+        if not est['imagens']:
+            return None, None
+        extra = {} if dpi is None else {'dpi': dpi}
+        artes = [preparar_adesivo(aplicar_saturacao(i[tamanho], int(escalas['sat'].get())), plano, escalas['zoom'].get() / 100,
+                                  margem=margem_atual(), inteira=v_inteira.get(), cor_folha=est['fundo'], **extra) for i in est['imagens']]
+        mapa = distribuir(len(plano['centros']), quantidades_atuais(), rotulos_distribuicao.get(v_dist.get(), 'blocos'))
+        return artes, mapa
+
+    def sincronizar_imagens():
+        primeira = est['imagens'][0] if est['imagens'] else None
+        est['grande'], est['pequena'] = (primeira['grande'], primeira['pequena']) if primeira else (None, None)
+        quantas = len(est['imagens'])
+        v_arte.set(primeira['caminho'] if primeira else '')
+        v_nome_arte.set('Nenhuma imagem escolhida' if not quantas else (primeira['nome'] if quantas == 1 else f'{quantas} imagens na cartela'))
+        for filho in lista_imgs.winfo_children():
+            filho.destroy()
+        if quantas >= 2:
+            for n, imagem in enumerate(est['imagens']):
+                linha = ttk.Frame(lista_imgs)
+                linha.pack(fill='x', pady=(px(3), 0))
+                nome = imagem['nome'] if len(imagem['nome']) <= 24 else imagem['nome'][:21] + '...'
+                ttk.Label(linha, text=f'{n + 1}. {nome}', style='Suave.TLabel').pack(side='left')
+                ttk.Button(linha, text='×', width=2, style='Discreto.TButton', command=lambda i=n: tirar_imagem(i)).pack(side='right')
+                ttk.Entry(linha, textvariable=imagem['qtd'], width=4, justify='center').pack(side='right', padx=(px(6), px(6)))
+                ttk.Label(linha, text='Qtd', style='Suave.TLabel').pack(side='right')
+            modo = ttk.Frame(lista_imgs)
+            modo.pack(fill='x', pady=(px(6), 0))
+            ttk.Label(modo, text='Distribuir', style='Suave.TLabel').pack(side='left')
+            ttk.Combobox(modo, textvariable=v_dist, values=list(rotulos_distribuicao), state='readonly', width=12).pack(side='left', padx=(px(8), 0))
+            ttk.Label(lista_imgs, text='Qtd em branco divide igual o que sobra.', style='Suave.TLabel').pack(anchor='w', pady=(px(2), 0))
+
+    def tirar_imagem(posicao):
+        del est['imagens'][posicao]
+        sincronizar_imagens()
+        agendar()
+
     def ampliar():
         try:
             plano = plano_atual()
-            adesivo = None if est['grande'] is None else preparar_adesivo(
-                aplicar_saturacao(est['grande'], int(escalas['sat'].get())), plano, escalas['zoom'].get() / 100,
-                margem=margem_atual(), inteira=v_inteira.get(), cor_folha=est['fundo'])
+            adesivo, mapa = adesivos_atuais(plano)
         except ValueError as e:
             v_msg.set(str(e))
             return
-        doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True, guias=True, fundo=est['fundo'])
+        doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True, guias=True, fundo=est['fundo'], mapa=mapa)
         janela = tk.Toplevel(aba)
         janela.title('Ampliar a pré-visualização')
         janela.geometry(f'{px(1100)}x{px(820)}')
@@ -716,19 +805,19 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
             girado = ' Girados em 90° para caber mais.' if plano['girado'] else ''
             v_info.set(f'{len(plano["centros"])} adesivos por folha, {entre}.{girado}{perto}')
         try:
-            adesivo = None
-            if est['pequena'] is not None:
-                adesivo = preparar_adesivo(aplicar_saturacao(est['pequena'], int(escalas['sat'].get())), plano,
-                                           escalas['zoom'].get() / 100, dpi=120, margem=margem_atual(), inteira=v_inteira.get(), cor_folha=est['fundo'])
-            doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True, guias=True, fundo=est['fundo'])
+            adesivo, mapa = adesivos_atuais(plano, 'pequena', 120)
+            if mapa and len(est['imagens']) > 1:
+                contagem = [mapa.count(i) for i in range(len(est['imagens']))]
+                v_info.set(v_info.get() + f' Cartela com {len(contagem)} imagens: ' + ' + '.join(str(c) for c in contagem) + '.')
+            doc = montar_pdf(plano, marcas_gabarito, adesivo, mostrar_corte=True, guias=True, fundo=est['fundo'], mapa=mapa)
             folha = doc[0].rect
             fator = max(min((tela.winfo_width() - px(36)) / folha.width, (tela.winfo_height() - px(36)) / folha.height), 0.2)
             est['pix'] = doc[0].get_pixmap(matrix=fitz.Matrix(fator, fator), alpha=False)
             est['foto'] = tk.PhotoImage(data=est['pix'].tobytes('png'))
             est['origem'] = (tela.winfo_width() // 2 - est['foto'].width() // 2, tela.winfo_height() // 2 - est['foto'].height() // 2)
             tema.mostrar_folha(tela, est['foto'])
-            if est['grande'] is not None:
-                dpi = 25.4 * min(est['grande'].width / plano['w'], est['grande'].height / plano['h']) / (escalas['zoom'].get() / 100)
+            if est['imagens']:
+                dpi = min(25.4 * min(i['grande'].width / plano['w'], i['grande'].height / plano['h']) for i in est['imagens']) / (escalas['zoom'].get() / 100)
                 v_msg.set(f'Atenção: imagem com pouca resolução (~{dpi:.0f} dpi).' if dpi < 200
                           else 'Tudo pronto para salvar.')
             elif not bottons:
@@ -736,31 +825,36 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
         except Exception as e:  # noqa: BLE001
             v_msg.set(f'Não foi possível montar a pré-visualização: {e}')
 
-    def escolher():
-        caminho = filedialog.askopenfilename(title='Escolha a imagem', initialdir=cfg.get('pasta_imagens', str(Path.home() / 'Desktop')),
-                                             filetypes=[('Imagem ou PDF', '*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.webp'), ('Todos', '*.*')])
-        if not caminho:
+    def escolher(adicionar=False):
+        caminhos = filedialog.askopenfilenames(title='Escolha as imagens (pode marcar várias)', initialdir=cfg.get('pasta_imagens', str(Path.home() / 'Desktop')),
+                                               filetypes=[('Imagem ou PDF', '*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.webp'), ('Todos', '*.*')])
+        if not caminhos:
             return
-        try:
-            v_msg.set('Carregando a imagem...')
-            aba.update_idletasks()
-            est['grande'] = carregar_arte(caminho)
-            est['pequena'] = carregar_arte(caminho, dpi_pdf=150, largura_max=700)
-        except Exception as e:  # noqa: BLE001
-            messagebox.showerror('Imagem', f'Não consegui abrir essa imagem:\n{e}')
+        novas = []
+        for n, caminho in enumerate(caminhos, 1):
+            try:
+                v_msg.set(f'Carregando a imagem {n} de {len(caminhos)}...')
+                aba.update_idletasks()
+                novas.append({'caminho': caminho, 'nome': Path(caminho).name, 'grande': carregar_arte(caminho),
+                              'pequena': carregar_arte(caminho, dpi_pdf=150, largura_max=700), 'qtd': tk.StringVar()})
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror('Imagem', f'Não consegui abrir {Path(caminho).name}:\n{e}')
+        if not novas:
             return
-        v_arte.set(caminho)
-        v_nome_arte.set(Path(caminho).name)
-        v_nome.set(Path(caminho).stem)
-        cfg['pasta_imagens'] = str(Path(caminho).parent)
+        for imagem in novas:
+            imagem['qtd'].trace_add('write', agendar)
+        est['imagens'] = (est['imagens'] if adicionar else []) + novas
+        quantas = len(est['imagens'])
+        v_nome.set(Path(est['imagens'][0]['caminho']).stem if quantas == 1 else f"{Path(est['imagens'][0]['caminho']).stem} e mais {quantas - 1}")
+        cfg['pasta_imagens'] = str(Path(caminhos[0]).parent)
         gravar_config(cfg)
+        sincronizar_imagens()
         seguir_proporcao()
         agendar()
 
     def sem_imagem():
-        est['grande'] = est['pequena'] = None
-        v_arte.set('')
-        v_nome_arte.set('Nenhuma imagem escolhida')
+        est['imagens'] = []
+        sincronizar_imagens()
         agendar()
 
     def abrir(pasta):
@@ -771,7 +865,7 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
         for ajustar in confirmar:
             ajustar()
         nome = re.sub(r'[\\/:*?"<>|]', '', v_nome.get()).strip(' .')
-        if est['grande'] is not None and not nome:
+        if est['imagens'] and not nome:
             messagebox.showwarning('Nome', 'Digite o nome do arquivo ou o número do pedido.')
             return
         try:
@@ -785,23 +879,21 @@ def montar_aba(aba, marcas_gabarito, carregar_arte, aplicar_saturacao, cfg, grav
                 return
             v_msg.set('Gerando em alta qualidade...')
             aba.update_idletasks()
-            adesivo = None if est['grande'] is None else preparar_adesivo(
-                aplicar_saturacao(est['grande'], int(escalas['sat'].get())), plano, escalas['zoom'].get() / 100,
-                margem=margem_atual(), inteira=v_inteira.get(), cor_folha=est['fundo'])
-            salvar_par(plano, marcas_gabarito, destino, adesivo, fundo=est['fundo'])
+            adesivo, mapa = adesivos_atuais(plano)
+            salvar_par(plano, marcas_gabarito, destino, adesivo, fundo=est['fundo'], mapa=mapa)
             if bottons:
                 cfg['botton_tamanho'] = v_botton.get()
             else:
                 cfg.update(modelo_forma=v_forma.get(), modelo_tamanho=v_tam.get(), modelo_altura=v_alt.get(), modelo_folga=v_folga.get(), modelo_raio=v_raio.get(),
                            modelo_cantos=[v.get() for v in v_cantos], modelo_margem=v_margem.get(),
-                           modelo_inteira=v_inteira.get(), modelo_proporcao=v_proporcao.get())
+                           modelo_inteira=v_inteira.get(), modelo_proporcao=v_proporcao.get(), modelo_distribuicao=rotulos_distribuicao.get(v_dist.get(), 'blocos'))
             gravar_config(cfg)
             v_msg.set(f'Salvos em {pasta}:\n{destino.name}\n{destino.with_suffix(".plt").name}')
             messagebox.showinfo('Pronto', f'PDF e PLT salvos em:\n{pasta}')
         except Exception as e:  # noqa: BLE001
             messagebox.showerror('Erro ao salvar', str(e))
 
-    for variavel in (v_forma, v_tam, v_alt, v_folga, v_botton, v_raio, v_margem, v_inteira, *v_cantos):
+    for variavel in (v_forma, v_tam, v_alt, v_folga, v_botton, v_raio, v_margem, v_inteira, v_dist, *v_cantos):
         variavel.trace_add('write', agendar)
     tela.bind('<Configure>', agendar)
     tela.bind('<Button-1>', clicou_na_previa)
@@ -904,6 +996,26 @@ def _autoteste():
         anel = ad.getpixel((round(cx + 0.9 * r * 0.7071), round(cy + 0.9 * r * 0.7071)))[:3]
         assert max(abs(a - b) for a, b in zip(anel, anel_esperado)) <= 6, (cor_folha, anel)
         assert ad.getpixel((round(cx), round(cy)))[:3] == (255, 255, 255)  # o branco de dentro do desenho continua branco
+    # 4) várias imagens na mesma cartela: a distribuição preenche a folha e cada imagem aparece só onde deve
+    assert distribuir(21, [None] * 5) == [0] * 5 + [1] * 4 + [2] * 4 + [3] * 4 + [4] * 4, 'divide igual, o resto vai para as primeiras'
+    assert distribuir(6, [None, None, None], 'alternadas') == [0, 1, 2, 0, 1, 2]
+    assert distribuir(8, [2, None, None]) == [0, 0, 1, 1, 1, 2, 2, 2], 'fixas primeiro, automáticas dividem o resto'
+    assert distribuir(5, [10, 3]) == [0] * 5, 'fixa maior que a folha é cortada na folha'
+    assert distribuir(6, [1, 1]) == [0, 0, 0, 1, 1, 1], 'sem automática, completa imagem a imagem'
+    assert distribuir(7, [3, 2, None], 'alternadas') == [0, 1, 2, 0, 1, 2, 0] and len(distribuir(0, [None])) == 0
+    pm = planejar(60, True)
+    cores = [(200, 30, 30), (30, 160, 60), (30, 60, 200)]
+    ads = [preparar_adesivo(Image.new('RGB', (100, 100), c), pm, dpi=50) for c in cores]
+    mapa = distribuir(len(pm['centros']), [None] * 3)
+    folha = montar_pdf(pm, gab.marcas, ads, mapa=mapa)[0]
+    assert len({i[0] for i in folha.get_images()}) == 3, 'uma imagem embutida por arte, reaproveitada nas repetições'
+    pix = folha.get_pixmap(matrix=fitz.Matrix(0.5, 0.5), alpha=False)
+    achados = []
+    for (cx, cy), i in zip(pm['centros'], mapa):
+        cor = pix.pixel(round(cx * PT * 0.5), round(cy * PT * 0.5))
+        achados.append(max(abs(a - b) for a, b in zip(cor, cores[i])) <= 8)
+    assert all(achados), 'cada posição saiu com a cor da imagem que o mapa mandou'
+    assert len({i[0] for i in montar_pdf(pm, gab.marcas, ads[0])[0].get_images()}) == 1, 'uma imagem só continua funcionando como antes'
     print(f'autoteste OK | etiquetas 2027: maior diferença entre corte e gabarito {pior:.2f} mm')
 
 
